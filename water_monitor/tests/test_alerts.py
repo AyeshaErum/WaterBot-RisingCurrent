@@ -113,3 +113,12 @@ def test_fault_closes_only_after_good_ticks_and_not_during_startup(env, monkeypa
     for _ in range(n + 2):
         open_ = tick(conn, snap(tds=None, **{s: off for s in SENSORS}))
     assert open_ == []                         # no device alert from stale start-up data
+
+
+def test_open_alert_text_follows_live_value_and_crop(env):
+    conn, sent = env
+    tick(conn, snap(tds=1200))
+    s = snap(tds=1300)
+    s["selected_crop"] = "lettuce"
+    msg = tick(conn, s)[0]["message"]
+    assert "1,300" in msg and "lettuce" in msg and sent.count("alert_open") == 1

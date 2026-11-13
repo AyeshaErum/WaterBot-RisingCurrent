@@ -177,6 +177,10 @@ def process(snap, rows, cfg, conn):
                 conn.execute("UPDATE alerts SET whatsapp_sent=1 WHERE id=?", (aid,))
             _robot_event(conn, "alert_open", aid, cond["type"], cond["severity"],
                          _speech(cond["type"], snap["selected_crop"]))
+        elif existing and cond["state"] is not False and cond["message"] != existing["message"]:
+            # still open: keep the text live (current value, current crop); no new WhatsApp/NAO event
+            conn.execute("UPDATE alerts SET message=?, details_json=? WHERE id=?",
+                         (cond["message"], json.dumps(cond["details"]), existing["id"]))
         elif cond["state"] is False and existing:
             conn.execute("UPDATE alerts SET closed_at=? WHERE id=?", (_now(), existing["id"]))
             if existing["whatsapp_sent"]:
