@@ -8,3 +8,4 @@ venv/
 .pytest_cache/
 ml/models/
 CLAUDE.md 
+water_monitor/water_data.db

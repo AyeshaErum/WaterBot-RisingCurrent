@@ -80,7 +80,7 @@ void readSensors() {
   levelPct = (levelCm / maxDepthCm) * 100.0;
 
   // pH Formula anchored around stable agricultural baseline
-  phValue = 6.7 + ((phVolt - 1.65) * 2.0);
+  phValue = 7.6 + ((phVolt - 1.65) * 2.0);
 
 }
 
