@@ -1,0 +1,10 @@
+.env
+secrets.h
+*.db
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+ml/models/
+CLAUDE.md 

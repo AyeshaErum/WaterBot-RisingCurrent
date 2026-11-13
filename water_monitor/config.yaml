@@ -1,0 +1,57 @@
+intervals:
+  ingest_s: 2
+  worker_s: 2
+  snapshot_save_every_n: 5
+
+esp32:
+  base_url: "http://waterbot.local"     # or IP, from .env ESP32_URL overrides
+
+crops:            # approx. no-yield-loss irrigation-water salinity, FAO tables – VERIFY before final
+  lettuce:    {limit_mgL: 600,  name_ar: "خس"}
+  pepper:     {limit_mgL: 650,  name_ar: "فلفل"}
+  tomato:     {limit_mgL: 1100, name_ar: "طماطم"}
+  cucumber:   {limit_mgL: 1100, name_ar: "خيار"}
+  date_palm:  {limit_mgL: 1700, name_ar: "نخيل"}
+  barley:     {limit_mgL: 3400, name_ar: "شعير"}
+default_crop: tomato
+
+ph:
+  ok_min: 6.5
+  ok_max: 8.4
+  unsafe_min: 5.5
+  unsafe_max: 9.0
+
+turbidity_ntu:          # team-chosen, tune with real sensor
+  prefilter_above: 5
+  unsafe_above: 150
+
+level:
+  drop_cm_per_min_warn: 0.5
+
+health:
+  rail_low_v: 0.02
+  rail_high_v: 3.28
+  stuck_window: 60          # identical raw voltage for N readings → "possibly stuck"
+  spike_z: 4.0
+
+alerts:
+  cooldown_s: 300
+  hysteresis: 0.05          # close only when 5% back inside the limit
+
+blend:                      # ASSUMPTIONS – shown as such in UI, editable in settings
+  safety_margin: 0.9        # target = crop limit × 0.9
+  ro_permeate_mgL: 100      # measure bottled/RO water to replace this
+  daily_volume_m3: 20
+  ro_recovery: 0.60
+  ro_kwh_per_m3: 1.5
+  ro_capacity_m3_per_h: 1.0
+
+forecast:
+  window_points: 60
+  min_points: 15
+  stable_slope_mgL_per_min: 1.0
+
+llm:
+  timeout_s: 8
+  min_regen_interval_s: 60
+  regen_on_tds_change_pct: 2

@@ -1,0 +1,10 @@
+flask
+pyyaml
+requests
+numpy
+pandas
+scikit-learn
+joblib
+python-dotenv
+twilio
+pytest
