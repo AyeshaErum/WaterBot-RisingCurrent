@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WaterBot – Farm</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+<main>
+  <div class="topbar">
+    <h1>💧 <span data-i18n="Well water check">Well water check</span> · <span id="well"></span></h1>
+    <div class="meta">
+      <span id="updated">…</span>
+      <button id="lang" type="button" aria-label="Switch language">العربية</button>
+      <a href="/tech" data-i18n="Technical view">Technical view</a>
+    </div>
+  </div>
+
+  <div id="banners"></div>
+  <div id="alert"></div>
+
+  <section id="verdict" class="verdict st-UNKNOWN" aria-live="polite">
+    <div class="icon" id="v-icon">?</div>
+    <div>
+      <div class="headline" id="v-headline">Loading…</div>
+      <div class="headline-2" id="v-headline-2"></div>
+      <div class="reason" id="v-reason"></div>
+      <div class="crop-line small" id="v-provisional"></div>
+    </div>
+  </section>
+
+  <div class="grid">
+    <section class="card span-all">
+      <h2 data-i18n="Your crop">Your crop</h2>
+      <div class="crop-picker" id="crops"></div>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="What to do today">What to do today</h2>
+      <ul class="todo" id="todo"></ul>
+    </section>
+
+    <section class="card gauge-wrap">
+      <h2 data-i18n="Salt level (TDS)">Salt level (TDS)</h2>
+      <svg id="gauge" viewBox="0 0 220 132" width="100%" style="max-width:300px" role="img" aria-label="Salt gauge"></svg>
+      <div class="gauge-value"><span id="g-value">—</span> <span class="small muted">mg/L</span></div>
+      <div class="small muted" id="g-note"></div>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="Trend">Trend</h2>
+      <div class="trend">
+        <div class="arrow" id="t-arrow">–</div>
+        <div>
+          <div class="label" id="t-label"></div>
+          <div class="small muted" id="t-note"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="Water level">Water level</h2>
+      <div class="tank" aria-hidden="true"><div class="water" id="tank-water" style="height:0"></div></div>
+      <div class="tank-label" id="tank-label">—</div>
+    </section>
+
+    <section class="card span-all">
+      <h2 data-i18n="Savings today">Savings today</h2>
+      <div class="savings" id="savings"></div>
+      <div class="assumption" data-i18n="Based on assumptions (RO recovery, energy use, daily volume) – see Technical view">
+        Based on assumptions (RO recovery, energy use, daily volume) – see Technical view</div>
+    </section>
+  </div>
+</main>
+<script src="{{ url_for('static', filename='js/common.js') }}"></script>
+<script src="{{ url_for('static', filename='js/farm.js') }}"></script>
+</body>
+</html>

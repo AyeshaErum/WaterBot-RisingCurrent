@@ -1,3 +1,6 @@
+site:
+  well_name: "Well 01"
+
 intervals:
   ingest_s: 2
   worker_s: 2
@@ -28,6 +31,7 @@ turbidity_ntu:          # team-chosen, tune with real sensor
 
 level:
   drop_cm_per_min_warn: 0.5
+  tank_depth_cm: 10          # full-scale depth for the tank graphic
 
 health:
   rail_low_v: 0.02
@@ -39,6 +43,7 @@ health:
 alerts:
   cooldown_s: 300
   hysteresis: 0.05          # close only when 5% back inside the limit
+  fault_confirm_ticks: 3    # sensor_fault opens only after N worker ticks in a row (ignores one-off spikes)
 
 blend:                      # ASSUMPTIONS – shown as such in UI, editable in settings
   safety_margin: 0.9        # target = crop limit × 0.9

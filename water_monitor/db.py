@@ -83,3 +83,13 @@ def get_setting(key, default=None):
     finally:
         conn.close()
     return row["value"] if row else default
+
+
+def set_setting(key, value):
+    conn = connect()
+    try:
+        conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+        conn.commit()
+    finally:
+        conn.close()

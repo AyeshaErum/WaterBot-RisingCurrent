@@ -3,9 +3,12 @@ import json
 import time
 from datetime import datetime, timezone
 
+import alerts
 import db
 import ingest
-from analysis import health, rules
+import llm
+import notify_whatsapp
+from analysis import blend, health, rules
 from config import CONFIG
 
 STATE = None  # latest snapshot, read by every consumer (dashboard, NAO, WhatsApp, LLM)
@@ -17,7 +20,12 @@ def _mean_last(rows, field, n=SMOOTH_N):
     return round(sum(vals) / len(vals), 3) if vals else None
 
 
-def build_snapshot(rows, device, crop, cfg, now=None):
+def blend_config():
+    """config.yaml blend assumptions + overrides saved from the Technical view."""
+    return {**CONFIG["blend"], **json.loads(db.get_setting("blend_overrides", "{}"))}
+
+
+def build_snapshot(rows, device, crop, cfg, now=None, blend_cfg=None):
     """Pure function. rows: recent readings oldest -> newest (dicts)."""
     now = now or datetime.now(timezone.utc)
     latest = rows[-1] if rows else {}
@@ -29,12 +37,15 @@ def build_snapshot(rows, device, crop, cfg, now=None):
     h = health.evaluate(rows, cfg["health"], age_s or 0.0)
     smoothed = {s: _mean_last(rows, s) for s in health.SENSORS}
     verdict, crops = rules.evaluate(smoothed, h, crop, cfg)
+    trusted_tds = None if "tds_mgL" in verdict["excluded_sensors"] else smoothed["tds_mgL"]
+    limit = cfg["crops"][crop]["limit_mgL"]
 
     last_seen = device.get("last_seen")
     last_seen_s = round(now.timestamp() - last_seen) if last_seen else None
     return {
         "ts": db.utc_iso(now),
         "source": latest.get("source"),
+        "well_name": cfg["site"]["well_name"],
         "device": {
             "online": last_seen_s is not None and last_seen_s <= cfg["esp32"]["offline_after_s"],
             "last_seen_s": last_seen_s,
@@ -43,16 +54,21 @@ def build_snapshot(rows, device, crop, cfg, now=None):
             "reading_age_s": None if age_s is None else round(age_s),
         },
         "readings": {s: latest.get(s) for s in health.SENSORS},
+        "raw_volts": {s: latest.get(v) for s, v in health.SENSORS.items() if v},
         "smoothed": smoothed,
         "health": h,
         "verdict": verdict,
         "crops": crops,
         "selected_crop": crop,
+        "thresholds": {"ph": cfg["ph"], "turbidity_ntu": cfg["turbidity_ntu"],
+                       "tank_depth_cm": cfg["level"]["tank_depth_cm"]},
         "forecast": None,     # Phase 6
         "source_ml": None,    # Phase 7
-        "blend": None,        # Phase 4
-        "alerts_open": [],    # Phase 3
-        "narrative": None,    # Phase 4
+        "blend": blend.compute(verdict["status"], trusted_tds, limit, blend_cfg or cfg["blend"]),
+        "alerts_open": [],    # filled by alerts.process in loop()
+        "narrative": None,    # filled in loop() after alerts
+        "services": {"whatsapp": "dry_run" if notify_whatsapp.dry_run() else "live",
+                     "llm": {k: llm.STATUS[k] for k in ("provider", "model", "last_ok", "last_error")}},
     }
 
 
@@ -69,7 +85,12 @@ def loop():
         conn = db.connect()
         try:
             crop = db.get_setting("selected_crop", CONFIG["default_crop"])
-            STATE = build_snapshot(_recent_rows(conn), ingest.DEVICE, crop, CONFIG)
+            rows = _recent_rows(conn)
+            snap = build_snapshot(rows, ingest.DEVICE, crop, CONFIG, blend_cfg=blend_config())
+            snap["alerts_open"] = alerts.process(snap, rows, CONFIG, conn)
+            snap["actions"] = llm.action_lines(snap)
+            snap["narrative"] = llm.narrative(snap)
+            STATE = snap  # publish only once complete
             tick += 1
             if tick % CONFIG["intervals"]["snapshot_save_every_n"] == 0:
                 conn.execute("INSERT INTO snapshots (ts, json) VALUES (?, ?)",

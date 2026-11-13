@@ -1,0 +1,266 @@
+// Technical view: every panel reads the snapshot (/api/v1/state) or the history/alerts/messages APIs.
+
+const $ = id => document.getElementById(id);
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+let snap = null;
+const hasChart = typeof Chart !== "undefined";  // CDN may be unreachable offline
+
+// ---------- header + sensor cards ----------
+
+function renderStatus(s) {
+  const d = s.device, llm = s.services.llm;
+  const llmText = !llm.provider ? "off (templates)" : llm.last_error ? `error – ${llm.last_error}` :
+    llm.last_ok ? `ok (${llm.model})` : `waiting (${llm.model})`;
+  $("status-row").innerHTML = [
+    ["Device", `<span class="badge ${d.online ? "st-good" : "st-critical"}"><span class="dot"></span>${d.online ? "online" : "offline"}</span>`],
+    ["Last seen", esc(agoText(d.last_seen_s))],
+    ["Uptime", d.uptime_s != null ? `${fmt(d.uptime_s / 60, 0)} min` : "—"],
+    ["Source", `<b>${esc(s.source || "—")}</b>`],
+    ["Recovered buffered readings", fmt(d.buffered_recovered)],
+    ["LLM", esc(llmText)],
+    ["WhatsApp", esc(s.services.whatsapp === "live" ? "live (Twilio)" : "dry-run (logged only)")],
+  ].map(([k, v]) => `<span>${k}: <b>${v}</b></span>`).join("");
+}
+
+function renderSensors(s) {
+  const el = $("sensors");
+  if (!el.children.length) {
+    el.innerHTML = SENSORS.map(x => `<section class="card sensor" id="s-${x.key}">
+        <h2>${esc(x.name)}</h2>
+        <div><span class="value" data-v>—</span> <span class="unit">${esc(x.unit)}</span></div>
+        <div class="small muted" data-volt></div>
+        <div data-badge></div><div class="reason" data-reason></div>
+        <canvas data-spark height="44"></canvas></section>`).join("");
+  }
+  for (const x of SENSORS) {
+    const card = $(`s-${x.key}`), h = s.health[x.key];
+    card.querySelector("[data-v]").textContent = fmt(s.readings[x.key], x.dec);
+    const volt = s.raw_volts[x.key];
+    card.querySelector("[data-volt]").textContent = x.key === "temp_c" ? "digital sensor (no voltage)" :
+      volt != null ? `raw ${fmt(volt, 3)} V` : "raw voltage not sent by firmware";
+    card.querySelector("[data-badge]").innerHTML =
+      `<span class="badge ${TRUST_CLASS[h.trust]}"><span class="dot"></span>${esc(h.trust)}</span>`;
+    card.querySelector("[data-reason]").textContent = h.reasons.join("; ");
+  }
+}
+
+function renderVerdict(s) {
+  const v = s.verdict;
+  const crop = s.crops.find(c => c.crop === s.selected_crop);
+  $("verdict-detail").innerHTML = `
+    <div class="st-${v.status}"><span class="badge"><span class="dot"></span>${STATUS_ICON[v.status]} ${esc(v.status)}</span>
+      <b style="margin-inline-start:8px">${esc(v.headline_en)}</b></div>
+    <p class="small" style="margin:8px 0 4px">Crop: <b>${esc(s.selected_crop)}</b> · limit ${fmt(crop.limit_mgL)} mg/L
+      · smoothed TDS ${fmt(s.smoothed.tds_mgL, 1)} mg/L (mean of last 5)</p>
+    <ul class="small" style="margin:4px 0;padding-inline-start:18px">
+      ${v.reasons.map(r => `<li>${esc(r)}</li>`).join("")}
+      ${v.warnings.map(r => `<li>⚠️ ${esc(r)}</li>`).join("")}
+    </ul>
+    ${v.provisional ? `<p class="small muted">Provisional – excluded sensors: ${esc(v.excluded_sensors.join(", "))}</p>` : ""}`;
+  $("tds-limit-note").textContent = `· dashed = ${s.selected_crop} limit`;
+}
+
+// ---------- charts ----------
+
+// Draws horizontal threshold lines and shaded ranges (keeps a single y-axis).
+const bandsPlugin = {
+  id: "bands",
+  beforeDatasetsDraw(chart, _args, opts) {
+    const { ctx, chartArea: a, scales: { y } } = chart;
+    if (!a) return;
+    ctx.save();
+    for (const r of opts.ranges || []) {
+      const top = y.getPixelForValue(r.to), bottom = y.getPixelForValue(r.from);
+      ctx.fillStyle = r.color;
+      ctx.fillRect(a.left, Math.max(a.top, top), a.right - a.left, Math.min(a.bottom, bottom) - Math.max(a.top, top));
+    }
+    for (const l of opts.lines || []) {
+      const py = y.getPixelForValue(l.y);
+      if (py < a.top || py > a.bottom) continue;
+      ctx.strokeStyle = l.color; ctx.lineWidth = 1.5; ctx.setLineDash(l.dash || [6, 4]);
+      ctx.beginPath(); ctx.moveTo(a.left, py); ctx.lineTo(a.right, py); ctx.stroke();
+      ctx.setLineDash([]); ctx.fillStyle = l.color; ctx.font = "11px system-ui";
+      ctx.fillText(l.label, a.left + 6, py - 4);
+    }
+    ctx.restore();
+  },
+};
+
+const charts = {}, sparks = {};
+function lineChart(canvas, spark = false) {
+  return new Chart(canvas, {
+    type: "line",
+    data: { labels: [], datasets: [{ data: [], borderColor: css("--series"), borderWidth: 2, pointRadius: 0,
+      pointHoverRadius: 4, tension: 0.2, spanGaps: false }] },
+    options: {
+      animation: false, responsive: true, maintainAspectRatio: false,
+      interaction: { mode: "index", intersect: false },
+      plugins: { legend: { display: false }, tooltip: { enabled: !spark }, bands: {} },
+      scales: spark ? { x: { display: false }, y: { display: false } } : {
+        x: { ticks: { color: css("--muted"), maxTicksLimit: 6, maxRotation: 0 }, grid: { display: false } },
+        y: { ticks: { color: css("--muted") }, grid: { color: css("--grid") } },
+      },
+    },
+    plugins: [bandsPlugin],
+  });
+}
+
+async function refreshHistory() {
+  if (!hasChart || !snap) return;
+  let rows;
+  try {
+    rows = await api(`/api/v1/history?hours=1&fields=${SENSORS.map(x => x.key).join(",")}`);
+  } catch (e) { return; }
+  const labels = rows.map(r => localTime(r.ts));
+  const limit = snap.crops.find(c => c.crop === snap.selected_crop).limit_mgL;
+  const th = snap.thresholds;
+  const opts = {
+    tds_mgL: { lines: [{ y: limit, color: css("--critical"), label: `${snap.selected_crop} limit ${fmt(limit)}` }] },
+    ph: { ranges: [{ from: th.ph.ok_min, to: th.ph.ok_max, color: css("--band") }],
+          lines: [{ y: th.ph.unsafe_min, color: css("--critical"), label: `unsafe < ${th.ph.unsafe_min}` },
+                  { y: th.ph.unsafe_max, color: css("--critical"), label: `unsafe > ${th.ph.unsafe_max}` }] },
+    turbidity_ntu: { lines: [{ y: th.turbidity_ntu.prefilter_above, color: css("--warning"), label: `pre-filter > ${th.turbidity_ntu.prefilter_above}` }] },
+  };
+  for (const x of SENSORS) {
+    const data = rows.map(r => r[x.key]);
+    if (!charts[x.key]) charts[x.key] = lineChart($(`c-${x.key}`));
+    const c = charts[x.key];
+    c.data.labels = labels; c.data.datasets[0].data = data; c.data.datasets[0].label = x.name;
+    c.options.plugins.bands = opts[x.key] || {};
+    c.update();
+    const canvas = document.querySelector(`#s-${x.key} [data-spark]`);
+    if (canvas) {
+      if (!sparks[x.key]) sparks[x.key] = lineChart(canvas, true);
+      sparks[x.key].data.labels = labels.slice(-60);
+      sparks[x.key].data.datasets[0].data = data.slice(-60);
+      sparks[x.key].update();
+    }
+  }
+}
+
+// ---------- RO mixture panel ----------
+
+let assumptionsBuilt = false;
+function renderBlend(s) {
+  const b = s.blend;
+  const modeText = { blend: "Blend RO water with well water", no_ro: "No RO needed – well water is within the target",
+    treat_first: "Treat first – blending cannot fix this", unknown: "Cannot plan – salinity sensor not trusted" };
+  $("blend-mode").innerHTML = `<b>${esc(modeText[b.mode] || b.mode)}</b>` +
+    (b.mode === "blend" ? ` · ${fmt(b.ro_pct, 1)}% RO / ${fmt(b.well_pct, 1)}% well water` : "");
+  $("steps").innerHTML = b.steps.length
+    ? `<tr><th>#</th><th>Step</th><th>Formula / values</th><th class="num">Result</th></tr>` +
+      b.steps.map((st, i) => `<tr><td>${i + 1}</td><td>${esc(st.label)}</td>
+        <td><div>${esc(st.formula)}</div><div class="muted">${esc(st.values)}</div></td>
+        <td class="num"><b>${esc(st.result)}</b></td></tr>`).join("")
+    : `<tr><td class="muted">${esc(b.message)}</td></tr>`;
+
+  if (b.baseline) {
+    $("compare").innerHTML = [["Energy", "energy_kwh", "kWh", b.energy_kwh], ["Brine", "brine_m3", "m³", b.brine_m3],
+      ["Pumped from well", "pumped_m3", "m³", b.pumped_m3]].map(([name, key, unit, val]) => {
+      const base = b.baseline[key], sv = b.savings[key];
+      const w = v => `${base ? Math.max(0, (v / base) * 100) : 0}%`;
+      return `<div class="row"><div>${name}<div class="small muted">saves ${fmt(sv.abs, 2)} ${unit} (${fmt(sv.pct)}%)</div></div>
+        <div class="bars">
+          <div class="bar-line"><div class="bar base" style="width:${w(base)}"></div><span class="small">all RO ${fmt(base, 2)} ${unit}</span></div>
+          <div class="bar-line"><div class="bar" style="width:${w(val)}"></div><span class="small">blend ${fmt(val, 2)} ${unit}</span></div>
+        </div></div>`;
+    }).join("");
+  } else {
+    $("compare").innerHTML = `<p class="muted small">${esc(b.message)}</p>`;
+  }
+  $("narrative").textContent = s.narrative.dashboard_explanation;
+  $("narr-by").textContent = `(by ${s.narrative.generated_by})`;
+
+  if (!assumptionsBuilt) {  // build once so typing isn't overwritten by polling
+    $("assumptions").innerHTML = b.assumptions.map(a => `<label>${esc(a.label)}${a.unit ? ` (${esc(a.unit)})` : ""}
+        <input name="${esc(a.key)}" type="number" step="any" value="${a.value}" required>
+        <span class="assumption">${esc(a.note || "assumption")}</span></label>`).join("");
+    assumptionsBuilt = true;
+  }
+}
+
+$("assumptions").onsubmit = async e => {
+  e.preventDefault();
+  const blend = Object.fromEntries(new FormData(e.target).entries());
+  try {
+    await api("/api/v1/settings", { method: "POST", body: { blend } });
+    $("assume-toast").textContent = "Saved – the calculation updates within 2 s.";
+  } catch (err) { $("assume-toast").textContent = `Not saved: ${err.message}`; }
+};
+$("reset-assumptions").onclick = async () => {
+  const r = await api("/api/v1/settings", { method: "POST", body: { blend_reset: true } });
+  for (const [k, v] of Object.entries(r.blend)) {
+    const input = $("assumptions").querySelector(`[name="${k}"]`);
+    if (input) input.value = v;
+  }
+  $("assume-toast").textContent = "Reset to config.yaml values.";
+};
+$("send-plan").onclick = async () => {
+  $("send-plan").disabled = true;
+  $("send-toast").textContent = "Sending…";
+  try {
+    const r = await api("/api/v1/actions/send_plan", { method: "POST" });
+    $("send-toast").textContent = r.status === "sent" ? "Sent ✓" : r.status === "dry_run" ? "Dry-run: logged, not sent" : `Failed: ${r.error}`;
+    $("plan-preview").hidden = false;
+    $("plan-preview").textContent = r.body;
+    refreshTables();
+  } catch (e) { $("send-toast").textContent = `Failed: ${e.message}`; }
+  $("send-plan").disabled = false;
+};
+
+// ---------- health, ML, tables ----------
+
+function renderHealth(s) {
+  $("health").innerHTML = `<tr><th>Sensor</th><th>Trust</th><th>Reasons</th></tr>` + SENSORS.map(x => {
+    const h = s.health[x.key];
+    return `<tr><td>${esc(x.name)}</td><td><span class="badge ${TRUST_CLASS[h.trust]}"><span class="dot"></span>${esc(h.trust)}</span></td>
+      <td>${esc(h.reasons.join("; ") || "–")}</td></tr>`;
+  }).join("");
+  $("anomaly").textContent = s.health.anomaly_score == null
+    ? "Anomaly detection: model not trained yet."
+    : `Anomaly score ${fmt(s.health.anomaly_score, 2)} – ${s.health.anomaly ? "ANOMALY" : "normal"}`;
+}
+
+function renderML(s) {
+  const m = s.source_ml;
+  if (!m) { $("ml").innerHTML = `<p class="muted">Contamination-source model not trained yet.</p>`; return; }
+  $("ml").innerHTML = `<p>Prediction: <b>${esc(m.label)}</b> (${fmt(m.confidence * 100)}% confidence)</p>` +
+    Object.entries(m.probabilities).map(([k, p]) => `<div class="compare"><div class="row"><div>${esc(k)}</div>
+      <div class="bar-line"><div class="bar" style="width:${p * 100}%"></div><span class="small">${fmt(p * 100)}%</span></div></div></div>`).join("");
+}
+
+async function refreshTables() {
+  try {
+    const alerts = await api("/api/v1/alerts?status=all");
+    $("alerts").innerHTML = `<tr><th>Opened</th><th>Type</th><th>Message</th><th>Closed</th><th></th></tr>` +
+      (alerts.length ? alerts.map(a => `<tr><td>${esc(localTime(a.opened_at))}</td>
+        <td><span class="badge ${a.severity === "critical" ? "st-critical" : "st-warning"}">${esc(a.type)}</span></td>
+        <td>${esc(a.message)}</td><td>${a.closed_at ? esc(localTime(a.closed_at)) : "<b>open</b>"}</td>
+        <td>${!a.closed_at && !a.acknowledged_at ? `<button type="button" data-ack="${a.id}">Ack</button>` : a.acknowledged_at ? "acked" : ""}</td></tr>`).join("")
+        : `<tr><td colspan="5" class="muted">No alerts yet.</td></tr>`);
+    $("alerts").querySelectorAll("[data-ack]").forEach(b => { b.onclick = async () => { await ackAlert(b.dataset.ack); refreshTables(); }; });
+
+    const msgs = await api("/api/v1/messages");
+    $("messages").innerHTML = `<tr><th>Time</th><th>Kind</th><th>Status</th><th>Message</th></tr>` +
+      (msgs.length ? msgs.map(m => `<tr><td>${esc(localTime(m.ts))}</td><td>${esc(m.kind)}</td>
+        <td>${esc(m.status)}${m.error ? `<div class="small muted">${esc(m.error)}</div>` : ""}</td>
+        <td style="white-space:pre-wrap">${esc(m.body)}</td></tr>`).join("")
+        : `<tr><td colspan="4" class="muted">No messages yet.</td></tr>`);
+  } catch (e) { /* backend down: banner already shows it */ }
+}
+
+// ---------- main ----------
+
+startPolling((s, err) => {
+  const first = !snap && s;
+  snap = s;
+  renderBanners($("banners"), s, err);
+  if (!s) return;
+  $("well").textContent = s.well_name || "";
+  $("wa-mode").textContent = s.services.whatsapp === "live" ? "· live" : "· dry-run";
+  renderStatus(s); renderSensors(s); renderVerdict(s); renderBlend(s); renderHealth(s); renderML(s);
+  if (first) { refreshHistory(); refreshTables(); }
+}, s => { $("updated").textContent = s ? `updated ${agoText(secondsSince(s.ts))}` : "…"; });
+setInterval(refreshHistory, 10000);
+setInterval(refreshTables, 10000);
+if (!hasChart) console.warn("Chart.js not loaded (offline?) – charts hidden");

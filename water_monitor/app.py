@@ -1,4 +1,5 @@
 """Flask app: routes only. Data collection is ingest.py, analysis is worker.py."""
+import json
 import threading
 from datetime import datetime, timedelta, timezone
 
@@ -6,7 +7,10 @@ from flask import Flask, jsonify, render_template, request
 
 import db
 import ingest
+import llm
+import notify_whatsapp
 import worker
+from config import CONFIG
 
 app = Flask(__name__)
 app.json.ensure_ascii = False  # Arabic headlines readable in the JSON
@@ -17,7 +21,17 @@ LATEST_FIELDS = ["ts", "source", "ph", "turbidity_ntu", "tds_mgL", "water_level_
 
 
 @app.route("/")
-def dashboard():
+def farm():
+    return render_template("farm.html")
+
+
+@app.route("/tech")
+def tech():
+    return render_template("tech.html")
+
+
+@app.route("/legacy")
+def legacy():
     return render_template("index.html")
 
 
@@ -61,6 +75,92 @@ def telemetry_latest():
     row = conn.execute(f"SELECT {', '.join(LATEST_FIELDS)} FROM readings ORDER BY id DESC LIMIT 1").fetchone()
     conn.close()
     return jsonify(dict(row) if row else {})
+
+
+@app.route("/api/v1/alerts")
+def list_alerts():
+    status = request.args.get("status", "all")
+    where = {"open": "WHERE closed_at IS NULL", "closed": "WHERE closed_at IS NOT NULL"}.get(status, "")
+    conn = db.connect()
+    rows = conn.execute(f"SELECT * FROM alerts {where} ORDER BY id DESC LIMIT 200").fetchall()
+    conn.close()
+    return jsonify([dict(r) for r in rows])
+
+
+@app.route("/api/v1/alerts/<int:alert_id>/ack", methods=["POST"])
+def ack_alert(alert_id):
+    conn = db.connect()
+    n = conn.execute("UPDATE alerts SET acknowledged_at=? WHERE id=? AND acknowledged_at IS NULL",
+                     (db.utc_iso(), alert_id)).rowcount
+    conn.commit()
+    conn.close()
+    return jsonify({"ok": True, "acknowledged": bool(n)})
+
+
+@app.route("/api/v1/robot/events")
+def robot_events():
+    """Alert open/resolved events for the NAO orchestrator. Poll with ?after=<last id>."""
+    after = request.args.get("after", 0, type=int)
+    conn = db.connect()
+    rows = conn.execute("SELECT id, ts, kind, body FROM messages_log WHERE channel='robot' AND id > ? "
+                        "ORDER BY id LIMIT 50", (after,)).fetchall()
+    conn.close()
+    return jsonify([{"id": r["id"], "ts": r["ts"], "kind": r["kind"], **json.loads(r["body"])} for r in rows])
+
+
+@app.route("/api/v1/messages")
+def messages():
+    conn = db.connect()
+    rows = conn.execute("SELECT * FROM messages_log WHERE channel='whatsapp' ORDER BY id DESC LIMIT 100").fetchall()
+    conn.close()
+    return jsonify([dict(r) for r in rows])
+
+
+@app.route("/api/v1/actions/send_plan", methods=["POST"])
+def send_plan():
+    if worker.STATE is None:
+        return jsonify({"error": "snapshot not ready yet"}), 503
+    body = llm.action_plan_text(worker.STATE)
+    notify_whatsapp.send("action_plan", body, wait=True)
+    conn = db.connect()
+    last = conn.execute("SELECT status, error FROM messages_log WHERE channel='whatsapp' AND kind='action_plan' "
+                        "ORDER BY id DESC LIMIT 1").fetchone()
+    conn.close()
+    return jsonify({"body": body, "status": last["status"] if last else None, "error": last["error"] if last else None})
+
+
+# value checks for editable blend assumptions: key -> (min, max)
+BLEND_LIMITS = {"safety_margin": (0.5, 1.0), "ro_permeate_mgL": (0, 1000), "daily_volume_m3": (0.1, 10000),
+                "ro_recovery": (0.05, 0.95), "ro_kwh_per_m3": (0.1, 20), "ro_capacity_m3_per_h": (0.01, 1000)}
+
+
+@app.route("/api/v1/settings", methods=["GET", "POST"])
+def settings():
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        if "selected_crop" in data:
+            if data["selected_crop"] not in CONFIG["crops"]:
+                return jsonify({"error": "unknown crop"}), 400
+            db.set_setting("selected_crop", data["selected_crop"])
+        if data.get("blend_reset"):
+            db.set_setting("blend_overrides", "{}")
+        if "blend" in data:
+            over = json.loads(db.get_setting("blend_overrides", "{}"))
+            for k, v in (data["blend"] or {}).items():
+                if k not in BLEND_LIMITS:
+                    return jsonify({"error": f"unknown assumption {k}"}), 400
+                try:
+                    v = float(v)
+                except (TypeError, ValueError):
+                    return jsonify({"error": f"{k} must be a number"}), 400
+                lo, hi = BLEND_LIMITS[k]
+                if not lo <= v <= hi:
+                    return jsonify({"error": f"{k} must be between {lo} and {hi}"}), 400
+                over[k] = v
+            db.set_setting("blend_overrides", json.dumps(over))
+    return jsonify({"selected_crop": db.get_setting("selected_crop", CONFIG["default_crop"]),
+                    "blend": worker.blend_config(), "blend_defaults": CONFIG["blend"],
+                    "blend_limits": BLEND_LIMITS})
 
 
 if __name__ == "__main__":
