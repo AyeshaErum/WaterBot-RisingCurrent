@@ -1,7 +1,7 @@
 """Analysis loop: readings -> health -> rules -> one state snapshot (CLAUDE.md 4, 5.3)."""
 import json
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import alerts
 import db
@@ -68,7 +68,7 @@ def build_snapshot(rows, device, crop, cfg, now=None, blend_cfg=None):
         "alerts_open": [],    # filled by alerts.process in loop()
         "narrative": None,    # filled in loop() after alerts
         "services": {"whatsapp": "dry_run" if notify_whatsapp.dry_run() else "live",
-                     "llm": {k: llm.STATUS[k] for k in ("provider", "model", "last_ok", "last_error")}},
+                     "llm": {k: llm.STATUS.get(k) for k in ("provider", "model", "served_by", "last_ok", "last_error", "calls")}},
     }
 
 
@@ -76,6 +76,24 @@ def _recent_rows(conn):
     n = max(CONFIG["health"]["stuck_window"], 60) + 1
     rows = conn.execute("SELECT * FROM readings ORDER BY id DESC LIMIT ?", (n,)).fetchall()
     return [dict(r) for r in reversed(rows)]
+
+
+def announce_analysis(a):
+    """Alert analysis ready -> NAO speaks it (dashboard reads it from the snapshot)."""
+    if a.get("trigger") == "alert":
+        alerts.robot_event("analysis", {"alert_ids": a.get("alert_ids"), "speech": a.get("nao_speech"),
+                                        "generated_by": a.get("generated_by")})
+
+
+def stats_24h(conn, now=None):
+    """Min/max per sensor and reading count over the last 24 h (from SQLite, not invented)."""
+    since = db.utc_iso((now or datetime.now(timezone.utc)) - timedelta(hours=24))
+    cols = ", ".join(f"MIN({s}), MAX({s})" for s in health.SENSORS)
+    row = conn.execute(f"SELECT COUNT(*), {cols} FROM readings WHERE ts >= ?", (since,)).fetchone()
+    out = {"count": row[0]}
+    for i, s in enumerate(health.SENSORS):
+        out[s] = {"min": row[1 + 2 * i], "max": row[2 + 2 * i]}
+    return out
 
 
 def loop():
@@ -87,9 +105,13 @@ def loop():
             crop = db.get_setting("selected_crop", CONFIG["default_crop"])
             rows = _recent_rows(conn)
             snap = build_snapshot(rows, ingest.DEVICE, crop, CONFIG, blend_cfg=blend_config())
-            snap["alerts_open"] = alerts.process(snap, rows, CONFIG, conn)
+            snap["alerts_open"], opened = alerts.process(snap, rows, CONFIG, conn)
+            snap["stats_24h"] = stats_24h(conn)
             snap["actions"] = llm.action_lines(snap)
-            snap["narrative"] = llm.narrative(snap)
+            snap["narrative"] = llm.template_narrative(snap)  # offline summary, no LLM call
+            if opened:  # the ONLY automatic LLM call: once per batch of newly opened alerts
+                llm.request_analysis(snap, "alert", opened, on_ready=announce_analysis)
+            snap["analysis"] = dict(llm.ANALYSIS)
             STATE = snap  # publish only once complete
             tick += 1
             if tick % CONFIG["intervals"]["snapshot_save_every_n"] == 0:

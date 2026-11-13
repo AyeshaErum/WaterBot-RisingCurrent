@@ -43,7 +43,8 @@ health:
 alerts:
   cooldown_s: 300
   hysteresis: 0.05          # close only when 5% back inside the limit
-  fault_confirm_ticks: 3    # sensor_fault opens only after N worker ticks in a row (ignores one-off spikes)
+  fault_confirm_ticks: 3    # sensor_fault opens after N bad ticks in a row, closes after N good ones
+  startup_grace_s: 30       # no sensor_fault alerts for this long after start (old readings look offline)
 
 blend:                      # ASSUMPTIONS – shown as such in UI, editable in settings
   safety_margin: 0.9        # target = crop limit × 0.9
@@ -58,7 +59,7 @@ forecast:
   min_points: 15
   stable_slope_mgL_per_min: 1.0
 
-llm:
-  timeout_s: 8
-  min_regen_interval_s: 60
-  regen_on_tds_change_pct: 2
+llm:                          # called ONLY when an alert opens or the farmer asks
+  timeout_s: 25               # per HTTP read
+  analysis_timeout_s: 90      # alert analysis runs in the background; template shown meanwhile
+  ask_timeout_s: 30           # chat / NAO question: after this, answer from keyword templates

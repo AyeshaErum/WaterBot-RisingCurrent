@@ -1,140 +1,151 @@
 // Farm view: one verdict for the farmer's own crop. No crop recommendations.
 
 const AR = {
-  "Well water check": "فحص مياه البئر", "Technical view": "العرض الفني", "Your crop": "محصولك",
-  "What to do today": "ماذا تفعل اليوم", "Salt level (TDS)": "مستوى الملوحة", "Trend": "الاتجاه",
-  "Water level": "مستوى الماء", "Savings today": "التوفير اليوم",
+  "Farm view": "عرض المزرعة", "Technical view": "العرض الفني", "RO analysis": "تحليل التحلية", "Alerts": "التنبيهات",
+  "Your crop": "محصولك", "Send plan to WhatsApp": "إرسال الخطة عبر واتساب", "RO plan today": "خطة التحلية اليوم",
+  "What to do today": "ماذا تفعل اليوم", "Savings today": "التوفير اليوم", "Water tank": "خزان الماء",
+  "Water conditions": "حالة المياه", "min / max over the last 24 h": "الأدنى / الأعلى خلال آخر 24 ساعة",
   "Based on assumptions (RO recovery, energy use, daily volume) – see Technical view":
     "بناءً على افتراضات (استرداد التحلية، استهلاك الطاقة، الحجم اليومي) – انظر العرض الفني",
+  "Well water check": "فحص مياه البئر", "Water check for": "فحص المياه لمحصول",
+  "Salt level vs your crop's limit": "مستوى الملوحة مقارنة بحد محصولك",
   "sensor offline": "الحساس غير متصل", "updated": "آخر تحديث", "Acknowledge": "تأكيد الاستلام",
   "limit": "الحد", "Getting saltier": "تزداد ملوحة", "Stable": "مستقر", "Improving": "تتحسن",
-  "Not enough data yet": "لا توجد بيانات كافية بعد", "reaches the limit in about": "تصل إلى الحد خلال حوالي",
-  "min": "دقيقة", "No RO needed today": "لا حاجة لمياه التحلية اليوم", "kWh saved": "كيلوواط ساعة موفرة",
-  "m³ brine avoided": "م³ محلول ملحي أقل", "m³ less pumping": "م³ ضخ أقل",
+  "Not enough data yet": "لا توجد بيانات كافية بعد", "No RO needed today": "لا حاجة لمياه التحلية اليوم",
+  "kWh energy saved": "كيلوواط ساعة موفرة", "m³ brine avoided": "م³ محلول ملحي أقل", "m³ less pumping": "م³ ضخ أقل",
   "Provisional – not trusted:": "نتيجة مبدئية – غير موثوق:", "sensor not trusted": "الحساس غير موثوق",
   "Cannot reach the monitor backend": "لا يمكن الوصول إلى جهاز المراقبة", "Well monitor offline": "جهاز المراقبة غير متصل",
   "last seen": "آخر ظهور", "more": "أخرى", "suspect": "مشكوك فيه", "Fix the water first": "عالج المياه أولاً",
+  "online": "متصل", "offline": "غير متصل", "Monitor": "جهاز المراقبة", "Open alerts": "تنبيهات مفتوحة",
+  "Readings (24 h)": "قراءات (24 ساعة)", "Salt trend": "اتجاه الملوحة", "none": "لا يوجد",
+  "Mix ratio": "نسبة الخلط", "Run RO": "تشغيل التحلية", "Clean RO water": "مياه محلاة", "Target salt level": "الملوحة المستهدفة",
+  "Mode": "الوضع", "Blend": "خلط", "No RO": "بدون تحلية", "Treat first": "عالج أولاً", "Unknown": "غير معروف",
+  "RO water": "مياه التحلية", "well water": "مياه البئر", "well": "بئر", "AI explanation": "شرح بالذكاء الاصطناعي",
+  "Explanation (offline template)": "شرح (قالب دون اتصال)", "min": "الأدنى", "max": "الأعلى",
+  "ok": "سليم", "Sending…": "جارٍ الإرسال…", "Sent ✓": "تم الإرسال ✓", "Dry-run: logged, not sent": "تجربة: سُجلت ولم تُرسل",
   "SCENARIO – test data, not live": "سيناريو – بيانات اختبار وليست حية", "REPLAY of recorded session": "إعادة تشغيل جلسة مسجلة",
+  "reaches the limit in about": "تصل إلى الحد خلال حوالي", "minutes": "دقيقة",
 };
 let lang = "en";
 try { lang = localStorage.getItem("lang") || "en"; } catch (e) { /* storage blocked: default EN */ }
 const t = s => (lang === "ar" && AR[s]) || s;
+const $ = id => document.getElementById(id);
+const cropName = c => lang === "ar" && c.name_ar ? c.name_ar : c.crop.replace("_", " ").replace(/^./, m => m.toUpperCase());
+const sensorName = x => lang === "ar" ? x.ar : x.name;
+let snap = null, lastError = null;
 
 function applyLang() {
   document.documentElement.lang = lang;
   document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
   document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = t(el.dataset.i18n); });
-  document.getElementById("lang").textContent = lang === "ar" ? "English" : "العربية";
+  $("lang").querySelector("span").textContent = lang === "ar" ? "English" : "العربية";
 }
-document.getElementById("lang").onclick = () => {
+$("lang").onclick = () => {
   lang = lang === "ar" ? "en" : "ar";
   try { localStorage.setItem("lang", lang); } catch (e) { /* ignore */ }
   applyLang();
   if (snap) render(snap, lastError);
 };
 
-const $ = id => document.getElementById(id);
-const cropName = c => lang === "ar" && c.name_ar ? c.name_ar : c.crop.replace("_", " ").replace(/^./, m => m.toUpperCase());
-let snap = null, lastError = null;
-
 // ---------- pieces ----------
+
+function renderHead(s) {
+  const crop = s.crops.find(c => c.crop === s.selected_crop);
+  $("greeting").textContent = `${t("Water check for")} ${cropName(crop)}`;
+  $("subline").textContent = `${s.well_name} · ${new Date().toLocaleDateString(lang === "ar" ? "ar" : "en-GB", { weekday: "long", day: "numeric", month: "long" })}`;
+  const sel = $("crop-select");
+  if (document.activeElement !== sel) {
+    sel.innerHTML = s.crops.map(c => `<option value="${esc(c.crop)}" ${c.crop === s.selected_crop ? "selected" : ""}>${esc(cropName(c))}</option>`).join("");
+  }
+}
+$("crop-select").onchange = e => api("/api/v1/settings", { method: "POST", body: { selected_crop: e.target.value } }).catch(() => {});
 
 function renderVerdict(s) {
   const v = s.verdict;
-  $("verdict").className = `verdict st-${v.status}`;
+  $("verdict").className = `card verdict st-${v.status}`;
   $("v-icon").textContent = STATUS_ICON[v.status];
   $("v-headline").textContent = lang === "ar" ? v.headline_ar : v.headline_en;
   $("v-headline-2").textContent = lang === "ar" ? v.headline_en : v.headline_ar;
   $("v-headline-2").dir = lang === "ar" ? "ltr" : "rtl";
   $("v-reason").textContent = v.reasons[0] || "";
-  const names = v.excluded_sensors.map(k => SENSORS.find(x => x.key === k).name);
+  const names = v.excluded_sensors.map(k => sensorName(SENSORS.find(x => x.key === k)));
   $("v-provisional").textContent = v.provisional ? `${t("Provisional – not trusted:")} ${names.join(", ")}` : "";
+
+  // long segmented salt meter: zones coloured by the crop limit, filled up to the current value
+  const limit = s.crops.find(c => c.crop === s.selected_crop).limit_mgL;
+  const trusted = !v.excluded_sensors.includes("tds_mgL");
+  const tds = s.smoothed.tds_mgL, max = Math.max(limit * 1.6, (tds || 0) * 1.05), n = 40;
+  const zone = p => (p * max > limit ? "var(--critical)" : p * max > 0.9 * limit ? "var(--warning)" : "var(--good)");
+  let segs = "";
+  for (let i = 0; i < n; i++) {
+    const p = (i + 0.5) / n;
+    segs += `<span style="background:${zone(p)};opacity:${trusted && p * max <= tds ? 1 : 0.22}"></span>`;
+  }
+  const side = lang === "ar" ? "right" : "left";
+  $("salt-meter").innerHTML = segs + (trusted && tds != null ? `<div class="marker" style="${side}:${Math.min(100, (tds / max) * 100)}%"></div>` : "");
+  $("salt-value").textContent = trusted ? fmt(tds) : "—";
+  $("salt-title").textContent = trusted ? t("Salt level vs your crop's limit") : t("sensor not trusted");
+  $("salt-limit").textContent = `${t("limit")} ${fmt(limit)}`;
+  $("salt-max").textContent = fmt(max);
 }
 
-function renderAlert(s) {
+function renderPlan(s) {
+  const b = s.blend;
+  const mode = { blend: ["Blend", "st-warning"], no_ro: ["No RO", "st-good"], treat_first: ["Treat first", "st-critical"], unknown: ["Unknown", "st-unknown"] }[b.mode];
+  const rows = [];
+  if (b.mode === "blend") {
+    rows.push(["sliders", "Mix ratio", `${fmt(b.ro_pct)}% RO / ${fmt(b.well_pct)}% ${t("well")}`],
+              ["clock", "Run RO", `${fmt(b.ro_hours, 1)} h`],
+              ["droplet", "Clean RO water", `${fmt(b.ro_water_m3, 1)} m³`],
+              ["target", "Target salt level", `${fmt(b.inputs.Ct)} mg/L`]);
+  } else if (b.mode === "no_ro") {
+    rows.push(["check", "Run RO", "0 h"]);
+  }
+  $("ro-plan").innerHTML = rows.map(([ic, label, val]) =>
+    `<div class="list-row"><div class="ic-circle">${icon(ic)}</div><div class="label">${esc(t(label))}</div><div class="value">${esc(val)}</div></div>`).join("") +
+    `<div class="list-row"><div class="ic-circle">${icon("filter")}</div><div class="label">${esc(t("Mode"))}</div>
+      <div class="value"><span class="pill ${mode[1]}"><span class="dot"></span>${esc(t(mode[0]))}</span></div></div>`;
+}
+
+function renderKpis(s) {
   const open = s.alerts_open || [];
-  if (!open.length) { $("alert").innerHTML = ""; return; }
-  const unacked = open.filter(a => !a.acknowledged_at);
-  const a = unacked[0] || open[0];
-  const more = open.length > 1 ? ` (+${open.length - 1} ${t("more")})` : "";
-  $("alert").innerHTML = `<div class="banner alert ${a.severity === "warning" ? "warning" : ""} ${a.acknowledged_at ? "acked" : ""}">
-      <span>${a.severity === "critical" ? "🚨" : "⚠️"} ${esc(a.message)}${esc(more)}</span>
-      ${a.acknowledged_at ? "" : `<button type="button" data-ack="${a.id}">${esc(t("Acknowledge"))}</button>`}
-    </div>`;
-  const btn = $("alert").querySelector("[data-ack]");
-  if (btn) btn.onclick = async () => { btn.disabled = true; await ackAlert(btn.dataset.ack).catch(() => {}); };
-}
-
-function renderCrops(s) {
-  $("crops").innerHTML = s.crops.map(c =>
-    `<button type="button" data-crop="${esc(c.crop)}" aria-pressed="${c.crop === s.selected_crop}">${esc(cropName(c))}</button>`
-  ).join("");
-  $("crops").querySelectorAll("button").forEach(b => {
-    b.onclick = async () => {
-      $("crops").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b));
-      await api("/api/v1/settings", { method: "POST", body: { selected_crop: b.dataset.crop } }).catch(() => {});
-    };
-  });
+  const f = s.forecast;
+  const trend = !f ? t("Not enough data yet") : t({ rising: "Getting saltier", falling: "Improving", stable: "Stable" }[f.trend] || "Stable");
+  const cells = [
+    ["wifi", "Monitor", s.device.online ? `${t("online")} · ${agoText(s.device.last_seen_s)}` : t("offline")],
+    ["bell", "Open alerts", open.length ? `${open.length}` : t("none")],
+    ["activity", "Readings (24 h)", fmt(s.stats_24h ? s.stats_24h.count : null)],
+    ["trend", "Salt trend", trend],
+  ];
+  $("kpis").innerHTML = cells.map(([ic, label, val]) =>
+    `<div class="kpi"><div class="ic-circle">${icon(ic)}</div><div style="min-width:0"><div class="label">${esc(t(label))}</div>
+      <div class="value" title="${esc(val)}">${esc(val)}</div></div></div>`).join("");
 }
 
 const TODO_ICONS = [
-  [/^Set blend/, "🔧"], [/^Run RO/, "⏱"], [/^Target/, "🎯"], [/^Irrigate/, "💧"], [/^No RO/, "✅"],
-  [/^Do not irrigate/, "🚫"], [/^Correct pH/, "🧪"], [/^(Check|Do not rely)/, "🔍"], [/^pH/, "⚠️"], [/^Turbidity/, "🌫"],
+  [/^Set blend/, "sliders"], [/^Run RO/, "clock"], [/^Target/, "target"], [/^Irrigate/, "leaf"], [/^No RO/, "check"],
+  [/^Do not irrigate/, "ban"], [/^Correct pH/, "flask"], [/^(Check|Do not rely)/, "search"], [/^pH/, "alert"], [/^Turbidity/, "waves"],
 ];
 function renderTodo(s) {
-  const items = (s.actions || []).filter(a => !a.startsWith("Saves"));  // savings have their own tile
+  const items = (s.actions || []).filter(a => !a.startsWith("Saves"));  // savings have their own card
   $("todo").innerHTML = items.slice(0, 4).map(a => {
-    const icon = (TODO_ICONS.find(([re]) => re.test(a)) || [, "•"])[1];
-    return `<li><span class="ic" aria-hidden="true">${icon}</span><span>${esc(a)}</span></li>`;
+    const ic = (TODO_ICONS.find(([re]) => re.test(a)) || [, "check"])[1];
+    return `<li><div class="ic-circle">${icon(ic)}</div><span>${esc(a)}</span></li>`;
   }).join("");
 }
 
-function polar(cx, cy, r, p) {  // p: 0 (left) .. 1 (right) along the top half-circle
-  const a = Math.PI * (1 - p);
-  return [cx + r * Math.cos(a), cy - r * Math.sin(a)];
-}
-function arc(cx, cy, r, p0, p1) {
-  const [x0, y0] = polar(cx, cy, r, p0), [x1, y1] = polar(cx, cy, r, p1);
-  return `M${x0.toFixed(1)},${y0.toFixed(1)} A${r},${r} 0 0 1 ${x1.toFixed(1)},${y1.toFixed(1)}`;
-}
-function renderGauge(s) {
-  const crop = s.crops.find(c => c.crop === s.selected_crop);
-  const limit = crop.limit_mgL;
-  const trusted = !s.verdict.excluded_sensors.includes("tds_mgL");
-  const tds = s.smoothed.tds_mgL;
-  const max = Math.max(limit * 1.6, (tds || 0) * 1.05);
-  const cx = 110, cy = 115, r = 88, gap = 0.006;
-  const zones = [[0, 0.9 * limit, "var(--good)"], [0.9 * limit, limit, "var(--warning)"], [limit, max, "var(--critical)"]];
-  let svg = zones.map(([a, b, col]) =>
-    `<path d="${arc(cx, cy, r, a / max + (a ? gap : 0), b / max - (b < max ? gap : 0))}" stroke="${col}" stroke-width="18" fill="none"/>`
-  ).join("");
-  const [lx0, ly0] = polar(cx, cy, r - 14, limit / max), [lx1, ly1] = polar(cx, cy, r + 14, limit / max);
-  const [tx, ty] = polar(cx, cy, r + 24, limit / max);
-  svg += `<line x1="${lx0}" y1="${ly0}" x2="${lx1}" y2="${ly1}" stroke="var(--text)" stroke-width="2"/>`;
-  svg += `<text x="${tx}" y="${Math.max(ty, 10)}" font-size="10" fill="var(--text-2)" text-anchor="middle">${esc(t("limit"))} ${fmt(limit)}</text>`;
-  if (tds !== null && tds !== undefined && trusted) {
-    const [nx, ny] = polar(cx, cy, r - 22, Math.min(tds, max) / max);
-    svg += `<line x1="${cx}" y1="${cy}" x2="${nx}" y2="${ny}" stroke="var(--text)" stroke-width="4" stroke-linecap="round"/>`;
-  }
-  svg += `<circle cx="${cx}" cy="${cy}" r="7" fill="var(--text)"/>`;
-  $("gauge").innerHTML = svg;
-  $("g-value").textContent = trusted ? fmt(tds) : "—";
-  $("g-note").textContent = trusted ? `${cropName(crop)} ${t("limit")}: ${fmt(limit)} mg/L` : t("sensor not trusted");
-}
-
-function renderTrend(s) {
-  const f = s.forecast;
-  if (!f) {
-    $("t-arrow").textContent = "–";
-    $("t-label").textContent = t("Not enough data yet");
-    $("t-note").textContent = "";
+function renderSavings(s) {
+  const b = s.blend;
+  if (b.mode !== "blend") {
+    const msg = b.mode === "no_ro" ? ["check", "No RO needed today"] : b.mode === "treat_first" ? ["ban", "Fix the water first"] : ["search", "—"];
+    $("savings").innerHTML = `<div class="list-row"><div class="ic-circle">${icon(msg[0])}</div><div class="label">${esc(t(msg[1]))}</div></div>`;
     return;
   }
-  const map = { rising: ["↑", "Getting saltier"], falling: ["↓", "Improving"], stable: ["→", "Stable"] };
-  const [arrow, label] = map[f.trend] || ["–", "Stable"];
-  $("t-arrow").textContent = arrow;
-  $("t-label").textContent = t(label);
-  $("t-note").textContent = f.minutes_to_limit != null ? `${t("reaches the limit in about")} ${fmt(f.minutes_to_limit)} ${t("min")}` : "";
+  const sv = b.savings;
+  $("savings").innerHTML = [
+    ["zap", sv.energy_kwh, "kWh energy saved"], ["recycle", sv.brine_m3, "m³ brine avoided"], ["activity", sv.pumped_m3, "m³ less pumping"],
+  ].map(([ic, x, label]) => `<div class="list-row"><div class="ic-circle">${icon(ic)}</div>
+      <div class="label">${esc(t(label))}</div><div class="value">${fmt(x.abs, 1)} <span class="small muted">−${fmt(x.pct)}%</span></div></div>`).join("");
 }
 
 function renderTank(s) {
@@ -144,39 +155,46 @@ function renderTank(s) {
     $("tank-label").textContent = t("sensor offline");
     return;
   }
-  const pct = Math.max(0, Math.min(100, (level / s.thresholds.tank_depth_cm) * 100));
-  $("tank-water").style.height = `${pct}%`;
+  $("tank-water").style.height = `${Math.max(0, Math.min(100, (level / s.thresholds.tank_depth_cm) * 100))}%`;
   $("tank-label").textContent = `${fmt(level, 1)} cm` + (h.trust === "suspect" ? ` (${t("suspect")})` : "");
 }
 
-function renderSavings(s) {
-  const b = s.blend;
-  if (!b || b.mode !== "blend") {
-    const msg = b && b.mode === "no_ro" ? `✅ ${t("No RO needed today")}`
-      : b && b.mode === "treat_first" ? `🚫 ${t("Fix the water first")}` : "—";
-    $("savings").innerHTML = `<div class="saving"><div class="num" style="font-size:1.2rem">${esc(msg)}</div></div>`;
-    return;
-  }
-  const sv = b.savings;
-  $("savings").innerHTML = [
-    ["⚡", fmt(sv.energy_kwh.abs, 1), "kWh saved", sv.energy_kwh.pct],
-    ["💧", fmt(sv.brine_m3.abs, 1), "m³ brine avoided", sv.brine_m3.pct],
-    ["🛢", fmt(sv.pumped_m3.abs, 1), "m³ less pumping", sv.pumped_m3.pct],
-  ].map(([ic, n, label, pct]) =>
-    `<div class="saving"><div class="num">${ic} ${n}</div><div>${esc(t(label))}</div><div class="small muted">−${fmt(pct)}%</div></div>`
-  ).join("");
+function renderConditions(s) {
+  const st = s.stats_24h || {};
+  $("conditions").innerHTML = SENSORS.map(x => {
+    const h = s.health[x.key], v = s.smoothed[x.key], mm = st[x.key] || {};
+    const off = h.trust === "offline";
+    const pill = h.trust === "ok" ? "" : `<span class="pill ${TRUST_CLASS[h.trust]}"><span class="dot"></span>${esc(t(h.trust === "offline" ? "sensor offline" : "suspect"))}</span>`;
+    return `<div class="cond">
+      <div class="name"><span style="display:flex;gap:8px;align-items:center">${icon(x.icon)} ${esc(sensorName(x))}</span>${pill}</div>
+      <div class="line">
+        <div class="val">${off ? "—" : fmt(v, x.dec)}<span class="u">${esc(x.unit)}</span></div>
+        ${meter(off ? 0 : meterFraction(s, x.key, v), sensorTone(s, x.key))}
+      </div>
+      <div class="mm"><b>${esc(t("min"))}</b>${fmt(mm.min, x.dec)} &nbsp; <b>${esc(t("max"))}</b>${fmt(mm.max, x.dec)}</div>
+    </div>`;
+  }).join("");
 }
+
+$("send-plan").onclick = async () => {
+  const b = $("send-plan");
+  b.disabled = true;
+  $("send-toast").textContent = t("Sending…");
+  try {
+    const r = await api("/api/v1/actions/send_plan", { method: "POST" });
+    $("send-toast").textContent = r.status === "sent" ? t("Sent ✓") : r.status === "dry_run" ? t("Dry-run: logged, not sent") : `✕ ${r.error}`;
+  } catch (e) { $("send-toast").textContent = `✕ ${e.message}`; }
+  b.disabled = false;
+};
 
 // ---------- main ----------
 
 function render(s, err) {
-  renderBanners($("banners"), s, err, t);
+  renderChrome(s, err, t);
   if (!s) return;
-  $("well").textContent = s.well_name || "";
-  renderVerdict(s); renderAlert(s); renderCrops(s); renderTodo(s);
-  renderGauge(s); renderTrend(s); renderTank(s); renderSavings(s);
+  renderHead(s); renderVerdict(s); renderPlan(s); renderInsight($("insight"), s); renderKpis(s);
+  renderTodo(s); renderSavings(s); renderTank(s); renderConditions(s);
 }
 
 applyLang();
-startPolling((s, err) => { snap = s; lastError = err; render(s, err); },
-  s => { $("updated").textContent = s ? `${t("updated")} ${agoText(secondsSince(s.ts))}` : "…"; });
+startPolling((s, err) => { snap = s; lastError = err; render(s, err); }, t);

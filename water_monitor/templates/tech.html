@@ -1,81 +1,69 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>WaterBot – Technical</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-</head>
-<body>
-<main>
-  <div class="topbar">
-    <h1>🔬 Technical view · <span id="well"></span></h1>
-    <div class="meta"><span id="updated">…</span><a href="/">Farm view</a></div>
+{% extends "base.html" %}
+{% block title %}WaterBot – Technical{% endblock %}
+{% block head %}<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>{% endblock %}
+{% block main %}
+  <div class="page-head">
+    <div>
+      <h1>Technical view</h1>
+      <div class="sub" id="subline">Sensors, calculations, alerts and messages – all from the live snapshot</div>
+    </div>
   </div>
-  <div id="banners"></div>
 
-  <section class="card" style="margin-bottom:12px">
-    <div class="status-row" id="status-row"></div>
+  <section class="card kpis" id="status-kpis"></section>
+
+  <section class="card" style="margin-bottom:16px">
+    <h3>Sensors <span class="hint">raw voltage · trust · min / max over 24 h · last hour sparkline</span></h3>
+    <div class="conditions" id="sensors"></div>
   </section>
 
-  <div class="grid" id="sensors" style="margin-bottom:12px"></div>
-
-  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(340px,1fr));margin-bottom:12px">
-    <section class="card"><h2>Salinity (TDS) · mg/L <span class="small muted" id="tds-limit-note"></span></h2>
+  <div class="row two">
+    <section class="card"><h3>Salinity (TDS) · mg/L <span class="hint" id="tds-limit-note"></span></h3>
       <div class="chart-box"><canvas id="c-tds_mgL"></canvas></div></section>
-    <section class="card"><h2>pH <span class="small muted">· shaded = ok range</span></h2>
+    <section class="card"><h3>pH <span class="hint">shaded = ok range · dashed = unsafe</span></h3>
       <div class="chart-box"><canvas id="c-ph"></canvas></div></section>
-    <section class="card"><h2>Turbidity · NTU</h2><div class="chart-box"><canvas id="c-turbidity_ntu"></canvas></div></section>
-    <section class="card"><h2>Temperature · °C</h2><div class="chart-box"><canvas id="c-temp_c"></canvas></div></section>
-    <section class="card"><h2>Water level · cm</h2><div class="chart-box"><canvas id="c-water_level_cm"></canvas></div></section>
-    <section class="card"><h2>Verdict</h2>
-      <div id="verdict-detail"></div></section>
+    <section class="card"><h3>Turbidity · NTU</h3><div class="chart-box"><canvas id="c-turbidity_ntu"></canvas></div></section>
+    <section class="card"><h3>Water temperature · °C</h3><div class="chart-box"><canvas id="c-temp_c"></canvas></div></section>
+    <section class="card"><h3>Water level · cm</h3><div class="chart-box"><canvas id="c-water_level_cm"></canvas></div></section>
+    <section class="card"><h3>Verdict (rules)</h3><div id="verdict-detail"></div></section>
   </div>
 
-  <section class="card" style="margin-bottom:12px">
-    <h2>RO Mixture Analysis</h2>
-    <div id="blend-mode" style="margin-bottom:10px"></div>
-    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">
+  <section class="card" id="ro" style="margin-bottom:16px">
+    <h3>RO Mixture Analysis</h3>
+    <div id="blend-mode" style="margin-bottom:14px"></div>
+    <div class="row two" style="margin-bottom:0">
+      <div class="table-scroll" style="max-height:none"><table id="steps"></table></div>
       <div>
-        <div class="table-scroll" style="max-height:none"><table id="steps"></table></div>
-      </div>
-      <div>
-        <h2 style="margin-top:4px">If all water went through RO vs. blending</h2>
+        <h3 style="font-size:1rem">If all water went through RO vs. blending</h3>
         <div class="compare" id="compare"></div>
-        <p class="assumption">Calculated from the assumptions below.</p>
-        <h2 style="margin-top:14px">Explanation <span class="small muted" id="narr-by"></span></h2>
-        <p id="narrative" style="margin:0"></p>
-        <div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <button class="primary" id="send-plan" type="button">Send plan to WhatsApp</button>
+        <p class="assumption" style="margin-top:8px">Calculated from the assumptions below.</p>
+        <div class="insight" id="insight" style="margin:16px 0 0">…</div>
+        <div style="margin-top:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <button class="btn primary" id="send-plan" type="button"><svg class="i" data-icon="send"></svg>Send plan to WhatsApp</button>
           <span class="toast" id="send-toast"></span>
         </div>
         <pre class="plan" id="plan-preview" hidden></pre>
       </div>
     </div>
-    <h2 style="margin-top:16px">Assumptions <span class="assumption">(not measured – edit to match your farm)</span></h2>
+    <h3 style="font-size:1rem;margin-top:20px">Assumptions <span class="assumption">(not measured – edit to match your farm)</span></h3>
     <form id="assumptions" class="form-grid"></form>
-    <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-      <button class="primary" type="submit" form="assumptions">Save assumptions</button>
-      <button type="button" id="reset-assumptions">Reset to config.yaml</button>
+    <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <button class="btn primary" type="submit" form="assumptions">Save assumptions</button>
+      <button class="btn" type="button" id="reset-assumptions">Reset to config.yaml</button>
       <span class="toast" id="assume-toast"></span>
     </div>
   </section>
 
-  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(340px,1fr));margin-bottom:12px">
-    <section class="card"><h2>Sensor health</h2>
-      <table id="health"></table>
-      <p class="small" id="anomaly"></p></section>
-    <section class="card"><h2>Machine learning</h2><div id="ml"></div></section>
+  <div class="row two">
+    <section class="card"><h3>Sensor health</h3>
+      <div class="table-scroll" style="max-height:none"><table id="health"></table></div>
+      <p class="small muted" id="anomaly" style="margin-top:10px"></p></section>
+    <section class="card"><h3>Machine learning</h3><div id="ml"></div></section>
   </div>
 
-  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(340px,1fr))">
-    <section class="card"><h2>Alerts history</h2><div class="table-scroll"><table id="alerts"></table></div></section>
-    <section class="card"><h2>WhatsApp message log <span class="small muted" id="wa-mode"></span></h2>
+  <div class="row two">
+    <section class="card" id="alerts-card"><h3>Alerts history</h3><div class="table-scroll"><table id="alerts"></table></div></section>
+    <section class="card" id="messages-card"><h3>WhatsApp message log <span class="hint" id="wa-mode"></span></h3>
       <div class="table-scroll"><table id="messages"></table></div></section>
   </div>
-</main>
-<script src="{{ url_for('static', filename='js/common.js') }}"></script>
-<script src="{{ url_for('static', filename='js/tech.js') }}"></script>
-</body>
-</html>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/tech.js') }}"></script>{% endblock %}

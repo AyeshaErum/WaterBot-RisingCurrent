@@ -16,7 +16,9 @@ def env(tmp_path, monkeypatch):
     sent = []
     monkeypatch.setattr(alerts.notify_whatsapp, "send", lambda kind, body, wait=False: sent.append(kind))
     alerts._fault_ticks.clear()
+    alerts._ok_ticks.clear()
     alerts._last_whatsapp.clear()
+    monkeypatch.setattr(alerts, "STARTED", 0)  # past the start-up grace period
     conn = db.connect()
     yield conn, sent
     conn.close()
@@ -31,7 +33,7 @@ def snap(tds=500.0, **health_over):
 
 
 def tick(conn, s):
-    return alerts.process(s, [], CONFIG, conn)
+    return alerts.process(s, [], CONFIG, conn)[0]
 
 
 def robot_events(conn):
@@ -92,3 +94,22 @@ def test_device_offline_is_one_alert(env):
     for _ in range(3):
         open_ = tick(conn, snap(tds=None, **{s: off for s in SENSORS}))
     assert [(a["type"], a["sensor"]) for a in open_] == [("sensor_fault", "device")]
+
+
+def test_fault_closes_only_after_good_ticks_and_not_during_startup(env, monkeypatch):
+    conn, _ = env
+    bad = {"trust": "suspect", "reasons": ["voltage at ADC limit (3.30 V)"]}
+    n = CONFIG["alerts"]["fault_confirm_ticks"]
+    for _ in range(n):
+        tick(conn, snap(turbidity_ntu=bad))
+    assert tick(conn, snap())                  # one good tick: still open
+    for _ in range(n):
+        open_ = tick(conn, snap())
+    assert open_ == []                         # n good ticks: closed
+    import time as _t
+    monkeypatch.setattr(alerts, "STARTED", _t.time())   # just started
+    alerts._fault_ticks.clear(); alerts._ok_ticks.clear()
+    off = {"trust": "offline", "reasons": ["no new data for 999 s"]}
+    for _ in range(n + 2):
+        open_ = tick(conn, snap(tds=None, **{s: off for s in SENSORS}))
+    assert open_ == []                         # no device alert from stale start-up data

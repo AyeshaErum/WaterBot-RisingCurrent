@@ -9,37 +9,42 @@ const hasChart = typeof Chart !== "undefined";  // CDN may be unreachable offlin
 
 function renderStatus(s) {
   const d = s.device, llm = s.services.llm;
-  const llmText = !llm.provider ? "off (templates)" : llm.last_error ? `error – ${llm.last_error}` :
-    llm.last_ok ? `ok (${llm.model})` : `waiting (${llm.model})`;
-  $("status-row").innerHTML = [
-    ["Device", `<span class="badge ${d.online ? "st-good" : "st-critical"}"><span class="dot"></span>${d.online ? "online" : "offline"}</span>`],
-    ["Last seen", esc(agoText(d.last_seen_s))],
-    ["Uptime", d.uptime_s != null ? `${fmt(d.uptime_s / 60, 0)} min` : "—"],
-    ["Source", `<b>${esc(s.source || "—")}</b>`],
-    ["Recovered buffered readings", fmt(d.buffered_recovered)],
-    ["LLM", esc(llmText)],
-    ["WhatsApp", esc(s.services.whatsapp === "live" ? "live (Twilio)" : "dry-run (logged only)")],
-  ].map(([k, v]) => `<span>${k}: <b>${v}</b></span>`).join("");
+  const llmText = !llm.provider ? "off – templates" : llm.last_error ? `last call failed · ${llm.calls} calls` :
+    llm.last_ok ? `ok · ${llm.calls} calls · ${llm.served_by || llm.model}` : `idle – runs on alerts / when asked`;
+  const cells = [
+    ["wifi", "Device", d.online ? `online · ${agoText(d.last_seen_s)}` : `offline · ${agoText(d.last_seen_s)}`],
+    ["activity", "Source · uptime", `${s.source || "—"} · ${d.uptime_s != null ? fmt(d.uptime_s / 60) + " min" : "—"}`],
+    ["sparkles", "LLM", llmText],
+    ["send", "WhatsApp", s.services.whatsapp === "live" ? "live (Twilio)" : "dry-run (logged only)"],
+  ];
+  $("status-kpis").innerHTML = cells.map(([ic, label, val]) =>
+    `<div class="kpi"><div class="ic-circle">${icon(ic)}</div><div style="min-width:0"><div class="label">${esc(label)}</div>
+      <div class="value" title="${esc(label === "LLM" && llm.last_error ? llm.last_error : val)}">${esc(val)}</div></div></div>`).join("");
+  $("subline").textContent = `${fmt(s.stats_24h ? s.stats_24h.count : null)} readings in 24 h · ` +
+    `${fmt(d.buffered_recovered)} buffered readings recovered · crop: ${s.selected_crop}`;
 }
 
 function renderSensors(s) {
   const el = $("sensors");
   if (!el.children.length) {
-    el.innerHTML = SENSORS.map(x => `<section class="card sensor" id="s-${x.key}">
-        <h2>${esc(x.name)}</h2>
-        <div><span class="value" data-v>—</span> <span class="unit">${esc(x.unit)}</span></div>
-        <div class="small muted" data-volt></div>
-        <div data-badge></div><div class="reason" data-reason></div>
-        <canvas data-spark height="44"></canvas></section>`).join("");
+    el.innerHTML = SENSORS.map(x => `<div class="cond" id="s-${x.key}">
+        <div class="name"><span style="display:flex;gap:8px;align-items:center">${icon(x.icon)} ${esc(x.name)}</span><span data-badge></span></div>
+        <div class="line"><div class="val"><span data-v>—</span><span class="u">${esc(x.unit)}</span></div><div data-meter></div></div>
+        <div class="mm" data-mm></div>
+        <div class="extra" data-volt></div>
+        <div class="extra" data-reason></div>
+        <div class="spark"><canvas data-spark></canvas></div></div>`).join("");
   }
+  const st = s.stats_24h || {};
   for (const x of SENSORS) {
-    const card = $(`s-${x.key}`), h = s.health[x.key];
+    const card = $(`s-${x.key}`), h = s.health[x.key], mm = st[x.key] || {};
     card.querySelector("[data-v]").textContent = fmt(s.readings[x.key], x.dec);
+    card.querySelector("[data-meter]").innerHTML = meter(h.trust === "offline" ? 0 : meterFraction(s, x.key, s.readings[x.key]), sensorTone(s, x.key));
+    card.querySelector("[data-mm]").innerHTML = `<b>min</b>${fmt(mm.min, x.dec)} &nbsp; <b>max</b>${fmt(mm.max, x.dec)}`;
     const volt = s.raw_volts[x.key];
-    card.querySelector("[data-volt]").textContent = x.key === "temp_c" ? "digital sensor (no voltage)" :
+    card.querySelector("[data-volt]").textContent = x.key === "temp_c" ? "digital sensor (DS18B20) – no voltage" :
       volt != null ? `raw ${fmt(volt, 3)} V` : "raw voltage not sent by firmware";
-    card.querySelector("[data-badge]").innerHTML =
-      `<span class="badge ${TRUST_CLASS[h.trust]}"><span class="dot"></span>${esc(h.trust)}</span>`;
+    card.querySelector("[data-badge]").innerHTML = `<span class="pill ${TRUST_CLASS[h.trust]}"><span class="dot"></span>${esc(h.trust)}</span>`;
     card.querySelector("[data-reason]").textContent = h.reasons.join("; ");
   }
 }
@@ -48,7 +53,7 @@ function renderVerdict(s) {
   const v = s.verdict;
   const crop = s.crops.find(c => c.crop === s.selected_crop);
   $("verdict-detail").innerHTML = `
-    <div class="st-${v.status}"><span class="badge"><span class="dot"></span>${STATUS_ICON[v.status]} ${esc(v.status)}</span>
+    <div class="st-${v.status}"><span class="pill"><span class="dot"></span>${STATUS_ICON[v.status]} ${esc(v.status)}</span>
       <b style="margin-inline-start:8px">${esc(v.headline_en)}</b></div>
     <p class="small" style="margin:8px 0 4px">Crop: <b>${esc(s.selected_crop)}</b> · limit ${fmt(crop.limit_mgL)} mg/L
       · smoothed TDS ${fmt(s.smoothed.tds_mgL, 1)} mg/L (mean of last 5)</p>
@@ -159,7 +164,7 @@ function renderBlend(s) {
       ["Pumped from well", "pumped_m3", "m³", b.pumped_m3]].map(([name, key, unit, val]) => {
       const base = b.baseline[key], sv = b.savings[key];
       const w = v => `${base ? Math.max(0, (v / base) * 100) : 0}%`;
-      return `<div class="row"><div>${name}<div class="small muted">saves ${fmt(sv.abs, 2)} ${unit} (${fmt(sv.pct)}%)</div></div>
+      return `<div class="crow"><div>${name}<div class="small muted">saves ${fmt(sv.abs, 2)} ${unit} (${fmt(sv.pct)}%)</div></div>
         <div class="bars">
           <div class="bar-line"><div class="bar base" style="width:${w(base)}"></div><span class="small">all RO ${fmt(base, 2)} ${unit}</span></div>
           <div class="bar-line"><div class="bar" style="width:${w(val)}"></div><span class="small">blend ${fmt(val, 2)} ${unit}</span></div>
@@ -168,8 +173,7 @@ function renderBlend(s) {
   } else {
     $("compare").innerHTML = `<p class="muted small">${esc(b.message)}</p>`;
   }
-  $("narrative").textContent = s.narrative.dashboard_explanation;
-  $("narr-by").textContent = `(by ${s.narrative.generated_by})`;
+  renderInsight($("insight"), s);
 
   if (!assumptionsBuilt) {  // build once so typing isn't overwritten by polling
     $("assumptions").innerHTML = b.assumptions.map(a => `<label>${esc(a.label)}${a.unit ? ` (${esc(a.unit)})` : ""}
@@ -213,7 +217,7 @@ $("send-plan").onclick = async () => {
 function renderHealth(s) {
   $("health").innerHTML = `<tr><th>Sensor</th><th>Trust</th><th>Reasons</th></tr>` + SENSORS.map(x => {
     const h = s.health[x.key];
-    return `<tr><td>${esc(x.name)}</td><td><span class="badge ${TRUST_CLASS[h.trust]}"><span class="dot"></span>${esc(h.trust)}</span></td>
+    return `<tr><td>${esc(x.name)}</td><td><span class="pill ${TRUST_CLASS[h.trust]}"><span class="dot"></span>${esc(h.trust)}</span></td>
       <td>${esc(h.reasons.join("; ") || "–")}</td></tr>`;
   }).join("");
   $("anomaly").textContent = s.health.anomaly_score == null
@@ -225,7 +229,7 @@ function renderML(s) {
   const m = s.source_ml;
   if (!m) { $("ml").innerHTML = `<p class="muted">Contamination-source model not trained yet.</p>`; return; }
   $("ml").innerHTML = `<p>Prediction: <b>${esc(m.label)}</b> (${fmt(m.confidence * 100)}% confidence)</p>` +
-    Object.entries(m.probabilities).map(([k, p]) => `<div class="compare"><div class="row"><div>${esc(k)}</div>
+    Object.entries(m.probabilities).map(([k, p]) => `<div class="compare"><div class="crow"><div>${esc(k)}</div>
       <div class="bar-line"><div class="bar" style="width:${p * 100}%"></div><span class="small">${fmt(p * 100)}%</span></div></div></div>`).join("");
 }
 
@@ -234,9 +238,9 @@ async function refreshTables() {
     const alerts = await api("/api/v1/alerts?status=all");
     $("alerts").innerHTML = `<tr><th>Opened</th><th>Type</th><th>Message</th><th>Closed</th><th></th></tr>` +
       (alerts.length ? alerts.map(a => `<tr><td>${esc(localTime(a.opened_at))}</td>
-        <td><span class="badge ${a.severity === "critical" ? "st-critical" : "st-warning"}">${esc(a.type)}</span></td>
+        <td><span class="pill ${a.severity === "critical" ? "st-critical" : "st-warning"}"><span class="dot"></span>${esc(a.type)}</span></td>
         <td>${esc(a.message)}</td><td>${a.closed_at ? esc(localTime(a.closed_at)) : "<b>open</b>"}</td>
-        <td>${!a.closed_at && !a.acknowledged_at ? `<button type="button" data-ack="${a.id}">Ack</button>` : a.acknowledged_at ? "acked" : ""}</td></tr>`).join("")
+        <td>${!a.closed_at && !a.acknowledged_at ? `<button class="btn" type="button" data-ack="${a.id}">Ack</button>` : a.acknowledged_at ? "acked" : ""}</td></tr>`).join("")
         : `<tr><td colspan="5" class="muted">No alerts yet.</td></tr>`);
     $("alerts").querySelectorAll("[data-ack]").forEach(b => { b.onclick = async () => { await ackAlert(b.dataset.ack); refreshTables(); }; });
 
@@ -254,13 +258,12 @@ async function refreshTables() {
 startPolling((s, err) => {
   const first = !snap && s;
   snap = s;
-  renderBanners($("banners"), s, err);
+  renderChrome(s, err);
   if (!s) return;
-  $("well").textContent = s.well_name || "";
   $("wa-mode").textContent = s.services.whatsapp === "live" ? "· live" : "· dry-run";
   renderStatus(s); renderSensors(s); renderVerdict(s); renderBlend(s); renderHealth(s); renderML(s);
   if (first) { refreshHistory(); refreshTables(); }
-}, s => { $("updated").textContent = s ? `updated ${agoText(secondsSince(s.ts))}` : "…"; });
+});
 setInterval(refreshHistory, 10000);
 setInterval(refreshTables, 10000);
 if (!hasChart) console.warn("Chart.js not loaded (offline?) – charts hidden");

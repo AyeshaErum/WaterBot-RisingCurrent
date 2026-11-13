@@ -22,12 +22,12 @@ LATEST_FIELDS = ["ts", "source", "ph", "turbidity_ntu", "tds_mgL", "water_level_
 
 @app.route("/")
 def farm():
-    return render_template("farm.html")
+    return render_template("farm.html", page="farm")
 
 
 @app.route("/tech")
 def tech():
-    return render_template("tech.html")
+    return render_template("tech.html", page="tech")
 
 
 @app.route("/legacy")
@@ -116,17 +116,52 @@ def messages():
     return jsonify([dict(r) for r in rows])
 
 
+@app.route("/api/v1/ask", methods=["POST"])
+def ask():
+    """Free question from the chat bubble or NAO. LLM sees live data; keyword fallback offline."""
+    q = ((request.get_json(silent=True) or {}).get("question") or "").strip()
+    if not q:
+        return jsonify({"error": "question is required"}), 400
+    if worker.STATE is None:
+        return jsonify({"error": "snapshot not ready yet"}), 503
+    return jsonify(llm.ask(q[:500], worker.STATE))
+
+
+@app.route("/api/v1/analysis", methods=["GET", "POST"])
+def analysis():
+    """POST = farmer pressed "Explain with AI": one background LLM analysis of the current state."""
+    if request.method == "POST":
+        if worker.STATE is None:
+            return jsonify({"error": "snapshot not ready yet"}), 503
+        started = llm.request_analysis(worker.STATE, "asked")
+        return jsonify({"started": started, **llm.ANALYSIS}), 202
+    return jsonify(llm.ANALYSIS)
+
+
+@app.route("/api/v1/actions/send_text", methods=["POST"])
+def send_text():
+    """Send an LLM answer/analysis the farmer chose to share to the configured WhatsApp number."""
+    text = ((request.get_json(silent=True) or {}).get("text") or "").strip()
+    if not text:
+        return jsonify({"error": "text is required"}), 400
+    body = f"RisingCurrents – {CONFIG['site']['well_name']}\n{text[:1400]}"
+    return jsonify(_send_and_report("llm_answer", body))
+
+
+def _send_and_report(kind, body):
+    notify_whatsapp.send(kind, body, wait=True)
+    conn = db.connect()
+    last = conn.execute("SELECT status, error FROM messages_log WHERE channel='whatsapp' AND kind=? "
+                        "ORDER BY id DESC LIMIT 1", (kind,)).fetchone()
+    conn.close()
+    return {"body": body, "status": last["status"] if last else None, "error": last["error"] if last else None}
+
+
 @app.route("/api/v1/actions/send_plan", methods=["POST"])
 def send_plan():
     if worker.STATE is None:
         return jsonify({"error": "snapshot not ready yet"}), 503
-    body = llm.action_plan_text(worker.STATE)
-    notify_whatsapp.send("action_plan", body, wait=True)
-    conn = db.connect()
-    last = conn.execute("SELECT status, error FROM messages_log WHERE channel='whatsapp' AND kind='action_plan' "
-                        "ORDER BY id DESC LIMIT 1").fetchone()
-    conn.close()
-    return jsonify({"body": body, "status": last["status"] if last else None, "error": last["error"] if last else None})
+    return jsonify(_send_and_report("action_plan", llm.action_plan_text(worker.STATE)))
 
 
 # value checks for editable blend assumptions: key -> (min, max)

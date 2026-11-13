@@ -1,7 +1,9 @@
-"""Narrator: turns snapshot numbers into words (CLAUDE.md 6.11).
+"""Words for the snapshot numbers (CLAUDE.md 6.11). Rules decide, the LLM only explains.
 
-Rules decide, the LLM only explains. Templates always work offline; the LLM
-(optional, LLM_PROVIDER=gemini, free tier) only rewrites numbers it is given.
+- Templates: always on, offline; used for the dashboard summary and as fallback.
+- LLM (LLM_PROVIDER=openrouter | gemini) is called ONLY:
+    1. when an alert opens (one analysis per batch of new alerts) -> dashboard + NAO, or
+    2. when the farmer asks: "Explain with AI" button, chat bubble, or NAO question (/api/v1/ask).
 """
 import json
 import os
@@ -15,16 +17,6 @@ from config import CONFIG
 
 SENSOR_NAMES = {"tds_mgL": "salinity (TDS)", "ph": "pH", "turbidity_ntu": "turbidity",
                 "water_level_cm": "water level", "temp_c": "temperature"}
-
-SYSTEM_PROMPT = """You explain irrigation-water test results to farmers in Qatar.
-Use ONLY numbers that appear in the JSON. Do not calculate, estimate or round differently.
-Talk only about the farmer's selected crop. Do not suggest growing other crops.
-If a sensor is listed as not trusted, say the result is provisional.
-Return JSON only, no code fences, with exactly these string fields:
-"dashboard_explanation": 4-6 plain sentences,
-"nao_speech": at most 3 short spoken sentences, no symbols, no units abbreviations (say "milligrams per litre"),
-"whatsapp_actions": a numbered checklist (one item per line) with exact values from the JSON."""
-
 
 def _crop(snap):
     return snap["selected_crop"].replace("_", " ")
@@ -102,13 +94,31 @@ def template_narrative(snap):
             "generated_by": "template"}
 
 
-# ---------- LLM (optional) ----------
+# ---------- LLM (only on alert or on request) ----------
 
+PROVIDER = (os.getenv("LLM_PROVIDER") or "").strip().lower() or None
+DEFAULT_MODEL = {"gemini": "gemini-2.5-flash", "openrouter": "openrouter/free"}
+STATUS = {"provider": PROVIDER, "model": (os.getenv("LLM_MODEL") or "").strip() or DEFAULT_MODEL.get(PROVIDER),
+          "served_by": None, "last_ok": None, "last_error": None, "calls": 0}
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-STATUS = {"provider": os.getenv("LLM_PROVIDER") or None, "model": os.getenv("LLM_MODEL") or "gemini-2.5-flash",
-          "last_ok": None, "last_error": None}
-_state = {"result": None, "key": None, "tds": None, "at": 0.0, "running": False}
-MIN_GAP_S = 10  # ponytail: hard floor between calls so noisy TDS can't trigger one every tick
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+
+ANALYSIS_PROMPT = """You explain irrigation-water test results to farmers in Qatar.
+Use ONLY numbers that appear in the JSON. Do not calculate, estimate or round differently.
+Talk only about the farmer's selected crop. Do not suggest growing other crops.
+If a sensor is listed as not trusted, say the result is provisional.
+Focus on the open alerts: what is wrong, why it matters for the crop, and what to do now.
+Return JSON only, no code fences, with exactly these string fields:
+"dashboard_explanation": 3-5 plain sentences,
+"nao_speech": at most 3 short spoken sentences, no symbols, no unit abbreviations (say "milligrams per litre"),
+"whatsapp_actions": a numbered checklist (one item per line) with exact values from the JSON."""
+
+ASK_PROMPT = """You are WaterBot, a farm water assistant in Qatar. Answer the farmer's question using ONLY the live
+data in the JSON (sensor readings, trust, verdict, RO blend plan, forecast, ML prediction, alerts).
+Rules: at most 3 short plain sentences, no markdown, no symbols except units. Use only numbers from the JSON;
+never calculate new numbers. If a sensor is not trusted, say so. If the data cannot answer the question, say so.
+Talk about the farmer's selected crop; mention other crops only if the farmer asks about them
+(their limits are in "crop_limits_mgL"). Answer in the same language as the question (Arabic or English)."""
 
 
 def _compact(snap):
@@ -127,32 +137,28 @@ def _compact(snap):
         "well": CONFIG["site"]["well_name"], "crop": _crop(snap), "crop_limit_mgL": _limit(snap),
         "verdict": {k: snap["verdict"][k] for k in ("status", "headline_en", "reasons", "warnings", "provisional")},
         "sensors_not_trusted": _not_trusted(snap),
+        "sensor_trust": {SENSOR_NAMES[k]: {"trust": v["trust"], "reasons": v["reasons"]}
+                         for k, v in snap["health"].items() if k in SENSOR_NAMES},
         "readings": {k: r1(v, 2) for k, v in snap["smoothed"].items()},
+        "min_max_24h": {k: v for k, v in (snap.get("stats_24h") or {}).items() if k != "count"},
         "blend": blend, "forecast": snap.get("forecast"), "source_ml": snap.get("source_ml"),
         "open_alerts": [a["message"] for a in snap.get("alerts_open", [])],
         "action_checklist": action_lines(snap),
+        "crop_limits_mgL": {c: v["limit_mgL"] for c, v in CONFIG["crops"].items()},
+        "data_source": snap.get("source"),
     }
 
 
-def _parse(text):
-    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
-    data = json.loads(text)
-    keys = ("dashboard_explanation", "nao_speech", "whatsapp_actions")
-    if not all(isinstance(data.get(k), str) and data[k].strip() for k in keys):
-        raise ValueError("LLM JSON missing fields")
-    return {k: data[k].strip() for k in keys}
-
-
-def _call_gemini(payload):
+def _call_gemini(system, user):
     key = os.getenv("LLM_API_KEY")
     if not key:
         raise RuntimeError("LLM_API_KEY not set")
     r = requests.post(
         GEMINI_URL.format(model=STATUS["model"]),
         headers={"x-goog-api-key": key},  # header, not ?key=, so the key never lands in logs/URLs
-        json={"systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-              "contents": [{"role": "user", "parts": [{"text": json.dumps(payload, ensure_ascii=False)}]}],
-              "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}},
+        json={"systemInstruction": {"parts": [{"text": system}]},
+              "contents": [{"role": "user", "parts": [{"text": user}]}],
+              "generationConfig": {"temperature": 0.2}},
         timeout=CONFIG["llm"]["timeout_s"])
     if r.status_code != 200:
         raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
@@ -160,37 +166,175 @@ def _call_gemini(payload):
     text = "".join(p.get("text", "") for p in cand.get("content", {}).get("parts", []))
     if not text:
         raise RuntimeError(f"empty reply (finishReason={cand.get('finishReason')})")
+    STATUS["served_by"] = STATUS["model"]
     return text
 
 
-def _generate(snap, key, tds):
+def _call_openrouter(system, user):
+    key = os.getenv("LLM_API_KEY")
+    if not key:
+        raise RuntimeError("LLM_API_KEY not set")
+    r = requests.post(
+        OPENROUTER_URL,
+        headers={"Authorization": f"Bearer {key}", "X-Title": "RisingCurrents WaterBot"},
+        json={"model": STATUS["model"], "temperature": 0.2,
+              "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
+        timeout=CONFIG["llm"]["timeout_s"])
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
+    body = r.json()
+    if body.get("error"):
+        raise RuntimeError(str(body["error"])[:200])
+    text = ((body.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+    if not text:
+        raise RuntimeError("empty reply")
+    STATUS["served_by"] = body.get("model")  # openrouter/free routes to a concrete free model
+    return text
+
+
+PROVIDERS = {"gemini": _call_gemini, "openrouter": _call_openrouter}
+
+
+def _llm(system, user, deadline_s):
+    """One LLM call with a hard wall-clock deadline (free models can take minutes)."""
+    call = PROVIDERS.get(STATUS["provider"])
+    if not call:
+        raise RuntimeError("LLM off" if not STATUS["provider"] else
+                           f"unsupported LLM_PROVIDER {STATUS['provider']!r} (use openrouter or gemini)")
+    box = {}
+
+    def run():
+        try:
+            box["text"] = call(system, user)
+        except Exception as e:
+            box["err"] = e
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    th.join(deadline_s)
+    STATUS["calls"] += 1
     try:
-        if STATUS["provider"] != "gemini":
-            raise RuntimeError(f"unsupported LLM_PROVIDER {STATUS['provider']!r} (use gemini)")
-        result = _parse(_call_gemini(_compact(snap)))
-        _state.update(result=result, key=key, tds=tds)
+        if th.is_alive():
+            raise TimeoutError(f"no reply within {deadline_s} s")
+        if "err" in box:
+            raise box["err"]
         STATUS.update(last_ok=time.time(), last_error=None)
+        return box["text"]
     except Exception as e:
         STATUS["last_error"] = f"{type(e).__name__}: {e}"[:300]
         print(f"[llm] {STATUS['last_error']}")
-    finally:
-        _state["running"] = False
+        raise
 
 
-def narrative(snap):
-    """Called by the worker every tick. Returns LLM text if fresh for this verdict, else the template."""
-    template = template_narrative(snap)
-    if not STATUS["provider"]:
-        return template
-    key = (snap["verdict"]["status"], snap["selected_crop"])
+def _parse(text):
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
+    if not text.startswith("{"):  # free models sometimes add a sentence around the JSON
+        text = text[text.find("{"):text.rfind("}") + 1]
+    data = json.loads(text)
+    keys = ("dashboard_explanation", "nao_speech", "whatsapp_actions")
+    for k in keys:  # some free models return lists instead of strings
+        if isinstance(data.get(k), list):
+            items = [str(x).strip() for x in data[k]]
+            if k == "whatsapp_actions":
+                data[k] = "\n".join(x if re.match(r"^\d+[.)]", x) else f"{i}. {x}" for i, x in enumerate(items, 1))
+            else:
+                data[k] = " ".join(items)
+    if not all(isinstance(data.get(k), str) and data[k].strip() for k in keys):
+        raise ValueError("LLM JSON missing fields")
+    return {k: data[k].strip() for k in keys}
+
+
+# ---- 1) analysis: on alert open, or when the farmer presses "Explain with AI" ----
+
+ANALYSIS = {"status": "none"}   # none | pending | ready
+_analysis_lock = threading.Lock()
+_rerun = {}                     # newer alert arrived while busy -> analyse once more when done
+
+
+def request_analysis(snap, trigger, alert_ids=(), on_ready=None):
+    """Start one background analysis. trigger: 'alert' | 'asked'. Returns False if one is already running."""
+    with _analysis_lock:
+        if ANALYSIS.get("status") == "pending":
+            _rerun.update(snap=snap, trigger=trigger, alert_ids=list(alert_ids), on_ready=on_ready)
+            return False
+        ANALYSIS.clear()
+        ANALYSIS.update(status="pending", trigger=trigger, alert_ids=list(alert_ids), requested_at=time.time(),
+                        verdict=snap["verdict"]["status"], crop=snap["selected_crop"])
+
+    def work():
+        try:
+            payload = json.dumps(_compact(snap), ensure_ascii=False)
+            result = {**_parse(_llm(ANALYSIS_PROMPT, payload, CONFIG["llm"]["analysis_timeout_s"])),
+                      "generated_by": "llm"}
+        except Exception as e:
+            result = {**template_narrative(snap), "llm_error": str(e)[:200]}
+        ANALYSIS.update(status="ready", ready_at=time.time(), **result)
+        if on_ready:
+            on_ready(dict(ANALYSIS))
+        if _rerun:
+            nxt = dict(_rerun); _rerun.clear()
+            request_analysis(nxt["snap"], nxt["trigger"], nxt["alert_ids"], nxt["on_ready"])
+    threading.Thread(target=work, daemon=True).start()
+    return True
+
+
+# ---- 2) ask: chat bubble and NAO questions ----
+
+STATUS_COLOR = {"SAFE": "green", "BLEND": "yellow", "TREAT": "red", "UNKNOWN": "white"}
+
+
+def keyword_answer(question, snap):
+    """Offline answers from the snapshot (used when the LLM is off, slow or failing)."""
+    q = question.lower()
+    v, crop = snap["verdict"], _crop(snap)
     tds = snap["smoothed"].get("tds_mgL")
-    age = time.time() - _state["at"]
-    changed = (_state["tds"] and tds and
-               abs(tds - _state["tds"]) / _state["tds"] * 100 > CONFIG["llm"]["regen_on_tds_change_pct"])
-    if not _state["running"] and age > MIN_GAP_S and (
-            key != _state["key"] or changed or age > CONFIG["llm"]["min_regen_interval_s"]):
-        _state.update(running=True, at=time.time())
-        threading.Thread(target=_generate, args=(snap, key, tds), daemon=True).start()
-    if _state["result"] and _state["key"] == key:
-        return {**_state["result"], "generated_by": "llm"}
-    return template  # LLM text is stale (verdict changed) or not ready yet
+    tds_ok = "tds_mgL" not in v["excluded_sensors"]
+    ar = bool(re.search(r"[؀-ۿ]", question))
+    for c, cfg in CONFIG["crops"].items():
+        name = c.replace("_", " ")
+        if c != snap["selected_crop"] and (name in q or (cfg.get("name_ar") and cfg["name_ar"] in question)):
+            if not tds_ok:
+                return f"I cannot judge it for {name}: the salinity sensor is not trusted."
+            ok = tds <= cfg["limit_mgL"]
+            return (f"Salinity is {tds:,.0f} mg/L; the {name} limit is {cfg['limit_mgL']:,} mg/L, "
+                    f"so it is {'within' if ok else 'above'} the limit for {name}.")
+    if any(w in q for w in ("what should", "what do", "action", "plan", "do now")) or "ماذا" in question:
+        return " ".join(f"{i}. {a}." for i, a in enumerate(action_lines(snap)[:3], 1))
+    if any(w in q for w in ("worse", "trend", "getting", "future", "forecast")):
+        f = snap.get("forecast")
+        if not f:
+            return "There is not enough data yet to see a trend."
+        msg = {"rising": "Salinity is rising.", "falling": "Salinity is falling.",
+               "stable": "Salinity is stable."}.get(f.get("trend"), "")
+        if f.get("minutes_to_limit"):
+            msg += f" At this rate it reaches the {crop} limit in about {f['minutes_to_limit']:.0f} minutes."
+        return msg
+    if any(w in q for w in ("alert", "wrong", "problem", "warning")):
+        al = snap.get("alerts_open") or []
+        return ("Open alerts: " + "; ".join(a["message"] for a in al) + ".") if al else "There are no open alerts."
+    for key, words, unit, dec in (("ph", ("ph", "acid"), "", 2), ("temp_c", ("temp",), " °C", 1),
+                                  ("turbidity_ntu", ("turbid", "cloud", "dirty"), " NTU", 2),
+                                  ("water_level_cm", ("level", "tank"), " cm", 1),
+                                  ("tds_mgL", ("salt", "tds", "salin"), " mg/L", 0)):
+        if any(w in q for w in words):
+            h = snap["health"][key]
+            val = snap["smoothed"].get(key)
+            if h["trust"] != "ok" or val is None:
+                return (f"The {SENSOR_NAMES[key]} sensor is {h['trust']} ({'; '.join(h['reasons'])}), "
+                        f"so I cannot trust its value.")
+            return f"{SENSOR_NAMES[key].capitalize()} is {val:,.{dec}f}{unit}."
+    head = v["headline_ar"] if ar else v["headline_en"]
+    return f"{head}. {v['reasons'][0] if v['reasons'] else ''}".strip()
+
+
+def ask(question, snap):
+    """Answer a free question from live data. Returns {answer, status_color, generated_by, error?}."""
+    out = {"status_color": STATUS_COLOR[snap["verdict"]["status"]]}
+    try:
+        payload = json.dumps({"question": question, "live_data": _compact(snap)}, ensure_ascii=False)
+        answer = _llm(ASK_PROMPT, payload, CONFIG["llm"]["ask_timeout_s"]).strip()
+        answer = re.sub(r"^```\w*\s*|\s*```$", "", answer).replace("**", "").strip()
+        if not answer:
+            raise ValueError("empty answer")
+        return {**out, "answer": answer, "generated_by": "llm"}
+    except Exception as e:
+        return {**out, "answer": keyword_answer(question, snap), "generated_by": "template", "error": str(e)[:200]}

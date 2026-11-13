@@ -34,6 +34,8 @@ SPEECH = {
 }
 
 _fault_ticks = {}      # key -> consecutive ticks the fault has been seen
+_ok_ticks = {}         # key -> consecutive ticks the sensor has been fine
+STARTED = time.time()  # no sensor-fault alerts right after start-up: old readings look "offline"
 _last_whatsapp = {}    # alert type -> time.time() of last alert_open sent
 
 
@@ -105,6 +107,7 @@ def conditions(snap, rows, cfg):
 
     # Sensor faults: one "device" alert if everything is offline, else one per sensor.
     n = cfg["alerts"]["fault_confirm_ticks"]
+    warming_up = time.time() - STARTED < cfg["alerts"]["startup_grace_s"]
     sensors = list(SENSOR_NAMES)
     all_off = all(h[s]["trust"] == "offline" for s in sensors)
     faults = {"device": all_off}
@@ -112,12 +115,14 @@ def conditions(snap, rows, cfg):
         faults[s] = not all_off and not ok(s)
     for key, bad in faults.items():
         _fault_ticks[key] = _fault_ticks.get(key, 0) + 1 if bad else 0
+        _ok_ticks[key] = 0 if bad else _ok_ticks.get(key, 0) + 1
         if key == "device":
             msg = "No data from the well monitor: " + "; ".join(h["tds_mgL"]["reasons"])
         else:
             msg = f"{SENSOR_NAMES[key]} sensor {h[key]['trust']}: " + "; ".join(h[key]["reasons"])
-        out.append(c("sensor_fault", True if _fault_ticks[key] >= n else (False if not bad else None),
-                     msg, sensor=key, rule="trust != ok", severity="warning"))
+        # open after n bad ticks, close after n good ticks (no flapping), hold during start-up
+        state = None if warming_up else (True if _fault_ticks[key] >= n else (False if _ok_ticks[key] >= n else None))
+        out.append(c("sensor_fault", state, msg, sensor=key, rule="trust != ok", severity="warning"))
     return out
 
 
@@ -131,13 +136,25 @@ def _robot_event(conn, kind, alert_id, type_, severity, speech):
                  (_now(), "robot", kind, body, "queued"))
 
 
+def robot_event(kind, payload):
+    """Queue an event for the NAO orchestrator (polls /api/v1/robot/events)."""
+    conn = db.connect()
+    try:
+        conn.execute("INSERT INTO messages_log (ts, channel, kind, body, status) VALUES (?,?,?,?,?)",
+                     (_now(), "robot", kind, json.dumps(payload, ensure_ascii=False), "queued"))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _now():
     return db.utc_iso()
 
 
 def process(snap, rows, cfg, conn):
-    """Open/close alerts in the DB, notify, and return the list of open alerts for the snapshot."""
+    """Open/close alerts in the DB, notify. Returns (open alerts for the snapshot, ids opened this tick)."""
     well = cfg["site"]["well_name"]
+    opened = []
     open_rows = {(r["type"], r["sensor"]): dict(r)
                  for r in conn.execute("SELECT * FROM alerts WHERE closed_at IS NULL")}
     for cond in conditions(snap, rows, cfg):
@@ -150,6 +167,7 @@ def process(snap, rows, cfg, conn):
                 (cond["type"], cond["sensor"], cond["severity"], cond["message"],
                  json.dumps(cond["details"]), _now()))
             aid = cur.lastrowid
+            opened.append(aid)
             icon = "🚨" if cond["severity"] == "critical" else "⚠️"
             body = (f"{icon} RisingCurrents ALERT – {well} – {hhmm}\n{cond['message']}\n"
                     f"Status: {snap['verdict']['headline_en']}\nOpen dashboard for plan")
@@ -170,4 +188,4 @@ def process(snap, rows, cfg, conn):
     conn.commit()
     return [dict(r) for r in conn.execute(
         "SELECT id, type, sensor, severity, message, details_json, opened_at, acknowledged_at "
-        "FROM alerts WHERE closed_at IS NULL ORDER BY severity='critical' DESC, id DESC")]
+        "FROM alerts WHERE closed_at IS NULL ORDER BY severity='critical' DESC, id DESC")], opened
