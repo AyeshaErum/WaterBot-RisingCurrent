@@ -147,7 +147,7 @@ function renderChrome(snap, error, t = x => x) {
   const a = open.find(x => !x.acknowledged_at) || open[0];
   const more = open.length > 1 ? ` (+${open.length - 1} ${t("more")})` : "";
   box.innerHTML = `<div class="banner alert ${a.severity === "warning" ? "warning" : ""} ${a.acknowledged_at ? "acked" : ""}">
-      <span>${a.severity === "critical" ? "🚨" : "⚠️"} ${esc(a.message)}${esc(more)}</span>
+      <span>🚨 ${esc(a.message)}${esc(more)}</span>
       ${a.acknowledged_at ? "" : `<button class="btn" type="button" data-ack="${a.id}">${esc(t("Acknowledge"))}</button>`}
     </div>`;
   const btn = box.querySelector("[data-ack]");

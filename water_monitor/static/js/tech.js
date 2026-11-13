@@ -310,7 +310,7 @@ async function refreshTables() {
     const alerts = await api("/api/v1/alerts?status=all");
     $("alerts").innerHTML = `<tr><th>Opened</th><th>Type</th><th>Message</th><th>Closed</th><th></th></tr>` +
       (alerts.length ? alerts.map(a => `<tr><td>${esc(localTime(a.opened_at))}</td>
-        <td><span class="pill ${a.severity === "critical" ? "st-critical" : "st-warning"}"><span class="dot"></span>${esc(a.type)}</span></td>
+        <td><span class="pill st-critical"><span class="dot"></span>${esc(a.type)}</span></td>
         <td>${esc(a.message)}</td><td>${a.closed_at ? esc(localTime(a.closed_at)) : "<b>open</b>"}</td>
         <td>${!a.closed_at && !a.acknowledged_at ? `<button class="btn" type="button" data-ack="${a.id}">Ack</button>` : a.acknowledged_at ? "acked" : ""}</td></tr>`).join("")
         : `<tr><td colspan="5" class="muted">No alerts yet.</td></tr>`);

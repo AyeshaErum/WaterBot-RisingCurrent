@@ -119,7 +119,7 @@ main { padding: 24px 28px 40px; max-width: 1400px; margin: 0 auto; }
 .banner.test { background: #6250d6; color: #fff; font-size: 1.05rem; }
 .banner.offline { background: var(--unknown-bg); border: 1px solid var(--border); }
 .banner.alert { background: var(--critical); color: #fff; animation: pulse 1.6s ease-in-out infinite; }
-.banner.alert.warning { background: var(--warning-bg); color: var(--text); border: 1px solid var(--warning); animation: none; }
+.banner.alert.warning { background: var(--critical-bg); color: var(--critical); border: 1px solid var(--critical); animation: none; }
 .banner.alert.acked { animation: none; opacity: .85; }
 .banner.alert .btn { background: #fff; color: #111; border: 0; padding: 6px 14px; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 6px rgba(208, 59, 59, .18); } }
