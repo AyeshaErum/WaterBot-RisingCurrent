@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Smart Water-Bot Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: Arial, sans-serif; text-align: center; background: #f4f7f6; margin: 0; padding: 20px; }
+        .card { background: white; padding: 20px; margin: 20px auto; width: 80%; max-width: 700px; box-shadow: 0px 4px 6px rgba(0,0,0,0.1); border-radius: 8px; }
+    </style>
+</head>
+<body>
+    <h1>Water Quality Live Monitor</h1>
+    <div class="card">
+        <canvas id="waterChart"></canvas>
+    </div>
+
+    <script>
+        const ctx = document.getElementById('waterChart').getContext('2d');
+        const waterChart = new Chart(ctx, {
+            type: 'line',
+            data: { labels: [], datasets: [{ label: 'pH Level', borderColor: 'rgb(75, 192, 192)', data: [], tension: 0.1 }] },
+            options: { responsive: true, scales: { y: { beginAtZero: false } } }
+        });
+
+        async function fetchData() {
+            const response = await fetch('/api/history');
+            const data = await response.json();
+            // Reverse data to display chronologically 
+            const recent = data.reverse();
+            
+            waterChart.data.labels = recent.map(r => r.timestamp);
+            waterChart.data.datasets[0].data = recent.map(r => r.ph);
+            waterChart.update();
+        }
+
+        setInterval(fetchData, 3000); // Refresh every 3 seconds
+        fetchData();
+    </script>
+</body>
+</html>
