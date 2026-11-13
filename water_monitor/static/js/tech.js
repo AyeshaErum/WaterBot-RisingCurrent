@@ -91,6 +91,22 @@ const bandsPlugin = {
   },
 };
 
+// Readable y ranges: small sensor noise shouldn't fill the whole chart.
+// suggestedMin/Max only widen the axis; real values outside still stretch it.
+function yRange(key, data, s) {
+  const v = data.filter(x => x != null);
+  const lo = v.length ? Math.min(...v) : 25, hi = v.length ? Math.max(...v) : 25;
+  const limit = s.crops.find(c => c.crop === s.selected_crop).limit_mgL, th = s.thresholds;
+  const [min, max] = {
+    tds_mgL: [0, limit * 1.1],                                   // crop limit always in view
+    ph: [4, 10],                                                 // ok band + unsafe lines in view
+    turbidity_ntu: [0, th.turbidity_ntu.prefilter_above * 2],    // pre-filter line in view
+    water_level_cm: [0, th.tank_depth_cm],                       // empty .. full tank
+    temp_c: [Math.floor(lo) - 2, Math.ceil(hi) + 2],
+  }[key] || [undefined, undefined];
+  return { suggestedMin: min, suggestedMax: max };
+}
+
 const charts = {}, sparks = {};
 function lineChart(canvas, spark = false) {
   return new Chart(canvas, {
@@ -133,12 +149,14 @@ async function refreshHistory() {
     const c = charts[x.key];
     c.data.labels = labels; c.data.datasets[0].data = data; c.data.datasets[0].label = x.name;
     c.options.plugins.bands = opts[x.key] || {};
+    Object.assign(c.options.scales.y, yRange(x.key, data, snap));
     c.update();
     const canvas = document.querySelector(`#s-${x.key} [data-spark]`);
     if (canvas) {
       if (!sparks[x.key]) sparks[x.key] = lineChart(canvas, true);
       sparks[x.key].data.labels = labels.slice(-60);
       sparks[x.key].data.datasets[0].data = data.slice(-60);
+      Object.assign(sparks[x.key].options.scales.y, yRange(x.key, data.slice(-60), snap));
       sparks[x.key].update();
     }
   }
@@ -193,6 +211,7 @@ function renderForecast(s) {
   ds[3].data = start.concat(p.map(q => ({ x: m(q.ts), y: q.tds_mgL })));
   const limit = s.crops.find(c => c.crop === s.selected_crop).limit_mgL;
   fcChart.options.plugins.bands = { lines: [{ y: limit, color: css("--critical"), label: `${s.selected_crop} limit ${fmt(limit)}` }] };
+  Object.assign(fcChart.options.scales.y, yRange("tds_mgL", [], s));
   fcChart.update();
 }
 

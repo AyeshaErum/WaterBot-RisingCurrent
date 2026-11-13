@@ -113,7 +113,7 @@ Return JSON only, no code fences, with exactly these string fields:
 "nao_speech": at most 3 short spoken sentences, no symbols, no unit abbreviations (say "milligrams per litre"),
 "whatsapp_actions": a numbered checklist (one item per line) with exact values from the JSON."""
 
-ASK_PROMPT = """You are WaterBot, a farm water assistant in Qatar. Answer the farmer's question using ONLY the live
+ASK_PROMPT = """You are Rising Currents, a farm water assistant in Qatar. Answer the farmer's question using ONLY the live
 data in the JSON (sensor readings, trust, verdict, RO blend plan, forecast, ML prediction, alerts).
 Rules: at most 3 short plain sentences, no markdown, no symbols except units. Use only numbers from the JSON;
 never calculate new numbers. If a sensor is not trusted, say so. If the data cannot answer the question, say so.
@@ -176,7 +176,7 @@ def _call_openrouter(system, user):
         raise RuntimeError("LLM_API_KEY not set")
     r = requests.post(
         OPENROUTER_URL,
-        headers={"Authorization": f"Bearer {key}", "X-Title": "RisingCurrents WaterBot"},
+        headers={"Authorization": f"Bearer {key}", "X-Title": "Rising Currents"},
         json={"model": STATUS["model"], "temperature": 0.2,
               "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
         timeout=CONFIG["llm"]["timeout_s"])

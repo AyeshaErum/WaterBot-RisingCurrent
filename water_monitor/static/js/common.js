@@ -139,9 +139,6 @@ function renderChrome(snap, error, t = x => x) {
   }
   document.getElementById("banners").innerHTML = parts.join("");
   if (!snap) return;
-  document.getElementById("side-well").textContent = snap.well_name || "";
-  document.getElementById("side-device").innerHTML =
-    `<span class="${snap.device.online ? "st-good" : "st-critical"}"><span class="dot"></span></span> ESP32 ${esc(snap.device.online ? t("online") : t("offline"))}`;
   const open = snap.alerts_open || [];
   document.getElementById("bell-count").textContent = open.filter(a => !a.acknowledged_at).length || "";
 

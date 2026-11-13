@@ -1,8 +1,8 @@
-// "Ask WaterBot" chat bubble (bottom-right) + the AI-analysis strip helper.
+// "Ask Rising Currents" chat bubble (bottom-right) + the AI-analysis strip helper.
 // Questions go to /api/v1/ask: the LLM sees the live snapshot (or keyword answers when offline).
 
 const CHAT_AR = {
-  "Ask WaterBot": "اسأل ووتر بوت", "Ask about the water…": "اسأل عن المياه…", "Send": "إرسال",
+  "Ask Rising Currents": "اسأل رايزنغ كرنتس", "Ask about the water…": "اسأل عن المياه…", "Send": "إرسال",
   "Is the water safe?": "هل الماء آمن؟", "What should I do today?": "ماذا أفعل اليوم؟", "Why is there an alert?": "لماذا يوجد تنبيه؟",
   "Send to WhatsApp": "أرسل عبر واتساب", "Sent to WhatsApp ✓": "أُرسلت عبر واتساب ✓", "Dry-run: logged, not sent": "تجربة: سُجلت ولم تُرسل",
   "AI answer from live data": "إجابة الذكاء الاصطناعي من البيانات الحية", "Offline answer (AI unavailable)": "إجابة دون اتصال (الذكاء الاصطناعي غير متاح)",
@@ -59,9 +59,9 @@ function renderInsight(el, s) {
 (function chat() {
   const root = document.createElement("div");
   root.innerHTML = `
-    <button class="chat-fab" id="chat-fab" type="button" aria-label="Ask WaterBot">${icon("sparkles")}</button>
-    <section class="chat-panel" id="chat-panel" hidden aria-label="Ask WaterBot">
-      <header><b>${esc(ct("Ask WaterBot"))}</b><button class="chat-x" id="chat-x" type="button" aria-label="Close">✕</button></header>
+    <button class="chat-fab" id="chat-fab" type="button" aria-label="Ask Rising Currents">${icon("sparkles")}</button>
+    <section class="chat-panel" id="chat-panel" hidden aria-label="Ask Rising Currents">
+      <header><b>${esc(ct("Ask Rising Currents"))}</b><button class="chat-x" id="chat-x" type="button" aria-label="Close">✕</button></header>
       <div class="chat-msgs" id="chat-msgs" aria-live="polite"></div>
       <div class="chat-chips" id="chat-chips"></div>
       <form id="chat-form" class="chat-form"><input id="chat-input" autocomplete="off" maxlength="500" placeholder="${esc(ct("Ask about the water…"))}">

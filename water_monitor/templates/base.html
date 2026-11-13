@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}WaterBot{% endblock %}</title>
+  <title>{% block title %}Rising Currents{% endblock %}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
@@ -11,24 +11,14 @@
 </head>
 <body>
 <div class="shell">
-  <aside class="sidebar">
-    <div class="logo"><span>Water</span>Bot</div>
-    <nav class="nav">
-      <a href="/" class="{{ 'active' if page == 'farm' }}"><svg class="i" data-icon="home"></svg><span data-i18n="Farm view">Farm view</span></a>
-      <a href="/tech" class="{{ 'active' if page == 'tech' }}"><svg class="i" data-icon="cpu"></svg><span data-i18n="Technical view">Technical view</span></a>
-      <a href="/tech#ro"><svg class="i" data-icon="filter"></svg><span data-i18n="RO analysis">RO analysis</span></a>
-      <a href="/tech#alerts-card"><svg class="i" data-icon="bell"></svg><span data-i18n="Alerts">Alerts</span></a>
-      <a href="/tech#messages-card"><svg class="i" data-icon="send"></svg><span>WhatsApp</span></a>
-    </nav>
-    <div class="side-foot">
-      <div class="name" id="side-well">—</div>
-      <div class="small muted" id="side-device">…</div>
-    </div>
-  </aside>
   <div class="content">
     <header class="topbar">
-      <div class="title"><svg class="i" data-icon="droplet"></svg><span>RisingCurrents · <span id="updated">…</span></span></div>
+      <div class="title"><span class="logo"><span>Rising</span> Currents</span><span class="small"><span id="updated">…</span></span></div>
       <div class="actions">
+        <nav class="nav">
+          <a href="/" class="{{ 'active' if page == 'farm' }}"><svg class="i" data-icon="home"></svg><span data-i18n="Farm view">Farm view</span></a>
+          <a href="/tech" class="{{ 'active' if page == 'tech' }}"><svg class="i" data-icon="cpu"></svg><span data-i18n="Technical view">Technical view</span></a>
+        </nav>
         {% block topactions %}{% endblock %}
         <a class="bell" href="{{ '/tech#alerts-card' }}" aria-label="Open alerts"><svg class="i" data-icon="bell"></svg><span class="count" id="bell-count"></span></a>
       </div>
