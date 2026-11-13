@@ -1,81 +1,19 @@
-from datetime import datetime
-import sqlite3
+"""Flask app: routes only. Data collection is ingest.py, analysis is worker.py."""
 import threading
-import time
+from datetime import datetime, timedelta, timezone
+
 from flask import Flask, jsonify, render_template, request
-import requests
+
+import db
+import ingest
+import worker
 
 app = Flask(__name__)
-DB_NAME = "water_data.db"
-ESP32_URL = "http://waterbot.local/data"  # Or use the ESP32's direct IP if mDNS fails
+app.json.ensure_ascii = False  # Arabic headlines readable in the JSON
 
-
-def init_db():
-    """Initializes the SQLite database table."""
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS readings (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ph REAL,
-            turbidity_ntu REAL,
-            tds_mgL REAL,
-            water_level_cm REAL,
-            temp_c REAL,
-            uptime_s INTEGER,
-            timestamp TEXT
-        )
-    """)
-    conn.commit()
-    conn.close()
-
-
-def background_data_collector():
-    """Periodically pulls JSON from ESP32 and saves it into SQLite database."""
-    while True:
-        try:
-            response = requests.get(ESP32_URL, timeout=3)
-            if response.status_code == 200:
-                data = response.json()
-                print(f"📥 Pulled from ESP32: {data}")
-
-                # Extract values from the JSON dictionary
-                ph = data.get("ph")
-                turbidity_ntu = data.get("turbidity_ntu")
-                tds_mgL = data.get("tds_mgL")
-                water_level_cm = data.get("water_level_cm")
-                temp_c = data.get("temp_c")
-                uptime_s = data.get("uptime_s")
-                timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-                # Save into SQLite database
-                conn = sqlite3.connect(DB_NAME)
-                cursor = conn.cursor()
-                cursor.execute(
-                    """
-                        INSERT INTO readings (ph, turbidity_ntu, tds_mgL, water_level_cm, temp_c, uptime_s, timestamp)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        ph,
-                        turbidity_ntu,
-                        tds_mgL,
-                        water_level_cm,
-                        temp_c,
-                        uptime_s,
-                        timestamp,
-                    ),
-                )
-                conn.commit()
-                conn.close()
-                print("✅ Successfully saved reading to database!")
-
-            else:
-                print(f"⚠️ ESP32 returned status code: {response.status_code}")
-        except Exception as e:
-            print(f"❌ Error fetching or saving data: {e}")
-
-        time.sleep(5)  # Collect every 5 seconds
+HISTORY_FIELDS = {"ph", "ph_volt", "tds_mgL", "tds_volt", "turbidity_ntu", "turbidity_volt",
+                  "water_level_cm", "level_volt", "temp_c", "uptime_s", "source"}
+LATEST_FIELDS = ["ts", "source", "ph", "turbidity_ntu", "tds_mgL", "water_level_cm", "temp_c", "uptime_s"]
 
 
 @app.route("/")
@@ -83,23 +21,50 @@ def dashboard():
     return render_template("index.html")
 
 
-@app.route("/api/history", methods=["GET"])
-def get_history():
-    """Sends recent readings back to your frontend dashboard."""
-    conn = sqlite3.connect(DB_NAME)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM readings ORDER BY id DESC LIMIT 50")
-    rows = cursor.fetchall()
+@app.route("/api/history")
+def legacy_history():
+    """Old dashboard endpoint, unchanged: last 50 rows, newest first."""
+    conn = db.connect()
+    rows = conn.execute("SELECT * FROM readings ORDER BY id DESC LIMIT 50").fetchall()
     conn.close()
-    return jsonify([dict(row) for row in rows])
+    return jsonify([dict(r) for r in rows])
+
+
+@app.route("/api/v1/state")
+def state():
+    if worker.STATE is None:
+        return jsonify({"error": "snapshot not ready yet"}), 503
+    return jsonify(worker.STATE)
+
+
+@app.route("/api/v1/history")
+def history():
+    try:
+        hours = min(max(float(request.args.get("hours", 1)), 0), 168)
+    except ValueError:
+        return jsonify({"error": "hours must be a number"}), 400
+    fields = [f for f in request.args.get("fields", "tds_mgL,ph").split(",") if f]
+    bad = [f for f in fields if f not in HISTORY_FIELDS]
+    if bad:
+        return jsonify({"error": f"unknown fields: {bad}", "allowed": sorted(HISTORY_FIELDS)}), 400
+    since = db.utc_iso(datetime.now(timezone.utc) - timedelta(hours=hours))
+    conn = db.connect()
+    rows = conn.execute(f"SELECT ts, {', '.join(fields)} FROM readings WHERE ts >= ? ORDER BY id",
+                        (since,)).fetchall()
+    conn.close()
+    return jsonify([dict(r) for r in rows])
+
+
+@app.route("/api/v1/telemetry/latest")
+def telemetry_latest():
+    conn = db.connect()
+    row = conn.execute(f"SELECT {', '.join(LATEST_FIELDS)} FROM readings ORDER BY id DESC LIMIT 1").fetchone()
+    conn.close()
+    return jsonify(dict(row) if row else {})
 
 
 if __name__ == "__main__":
-    init_db()
-    # Start the background polling thread
-    t = threading.Thread(target=background_data_collector, daemon=True)
-    t.start()
-
-    # Run Flask dashboard web server
+    db.init()
+    threading.Thread(target=ingest.loop, daemon=True).start()
+    threading.Thread(target=worker.loop, daemon=True).start()
     app.run(host="0.0.0.0", port=5000, debug=False)

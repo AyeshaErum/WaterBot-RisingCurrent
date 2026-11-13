@@ -5,6 +5,7 @@ intervals:
 
 esp32:
   base_url: "http://waterbot.local"     # or IP, from .env ESP32_URL overrides
+  offline_after_s: 10                   # device shown offline if not heard from for this long
 
 crops:            # approx. no-yield-loss irrigation-water salinity, FAO tables – VERIFY before final
   lettuce:    {limit_mgL: 600,  name_ar: "خس"}
@@ -33,6 +34,7 @@ health:
   rail_high_v: 3.28
   stuck_window: 60          # identical raw voltage for N readings → "possibly stuck"
   spike_z: 4.0
+  stale_after_s: 30         # newest reading older than this → every sensor "offline"
 
 alerts:
   cooldown_s: 300
