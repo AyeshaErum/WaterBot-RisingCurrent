@@ -126,6 +126,7 @@ async function refreshHistory() {
                   { y: th.ph.unsafe_max, color: css("--critical"), label: `unsafe > ${th.ph.unsafe_max}` }] },
     turbidity_ntu: { lines: [{ y: th.turbidity_ntu.prefilter_above, color: css("--warning"), label: `pre-filter > ${th.turbidity_ntu.prefilter_above}` }] },
   };
+  lastRows = rows;
   for (const x of SENSORS) {
     const data = rows.map(r => r[x.key]);
     if (!charts[x.key]) charts[x.key] = lineChart($(`c-${x.key}`));
@@ -141,6 +142,58 @@ async function refreshHistory() {
       sparks[x.key].update();
     }
   }
+}
+
+// ---------- forecast ----------
+
+let lastRows = [], fcChart = null;
+function renderForecast(s) {
+  const f = s.forecast;
+  if (!f) {
+    $("fc-text").innerHTML = `<span class="muted">Not enough trusted TDS readings yet – the trend needs at least 15 recent readings from a trusted salinity sensor.</span>`;
+  } else {
+    const word = { rising: "Rising – getting saltier", falling: "Falling – improving", stable: "Stable" }[f.trend];
+    const eta = f.minutes_to_limit != null ? ` · reaches the ${esc(s.selected_crop)} limit (${fmt(f.limit_mgL)} mg/L) in ~${fmt(f.minutes_to_limit, 1)} min` :
+      f.trend === "rising" && f.current_fit_mgL >= f.limit_mgL ? " · already above the limit" : "";
+    $("fc-text").innerHTML = `<b>${esc(word)}</b>${eta}<div class="muted">slope ${fmt(f.slope_mgL_per_min, 2)} ± ${fmt(f.slope_se, 2)} mg/L per min ·
+      r² ${fmt(f.r2, 2)} · ${f.window_points} readings · stable if |slope| &lt; ${fmt(s.thresholds.forecast_stable, 1)}</div>`;
+  }
+  if (!hasChart) return;
+  if (!fcChart) {
+    fcChart = new Chart($("c-forecast"), {
+      type: "line",
+      data: { datasets: [
+        { label: "Measured", data: [], borderColor: css("--series"), borderWidth: 2, pointRadius: 0, tension: 0.2 },
+        { label: "Low", data: [], borderWidth: 0, pointRadius: 0, fill: false },
+        { label: "Uncertainty", data: [], borderWidth: 0, pointRadius: 0, fill: "-1", backgroundColor: css("--band") },
+        { label: "Projection", data: [], borderColor: css("--series"), borderWidth: 2, borderDash: [6, 4], pointRadius: 0 },
+      ] },
+      options: {
+        animation: false, responsive: true, maintainAspectRatio: false,
+        interaction: { mode: "nearest", axis: "x", intersect: false },
+        plugins: { legend: { display: false }, bands: {},
+          tooltip: { filter: i => i.dataset.label !== "Low",
+            callbacks: { title: i => `${i[0].parsed.x >= 0 ? "+" : ""}${fmt(i[0].parsed.x, 1)} min` } } },
+        scales: {
+          x: { type: "linear", ticks: { color: css("--muted"), callback: v => `${v > 0 ? "+" : ""}${fmt(v, 1)} min` }, grid: { display: false } },
+          y: { ticks: { color: css("--muted") }, grid: { color: css("--grid") } },
+        },
+      },
+      plugins: [bandsPlugin],
+    });
+  }
+  const ref = Date.parse(s.ts), m = ts => (Date.parse(ts) - ref) / 60000;
+  const obs = lastRows.filter(r => r.tds_mgL != null).slice(-(f ? f.window_points : 60)).map(r => ({ x: m(r.ts), y: r.tds_mgL }));
+  const p = f ? f.projection : [];
+  const start = obs.length && f ? [{ x: obs[obs.length - 1].x, y: f.current_fit_mgL }] : [];
+  const ds = fcChart.data.datasets;
+  ds[0].data = obs;
+  ds[1].data = start.concat(p.map(q => ({ x: m(q.ts), y: q.low })));
+  ds[2].data = start.concat(p.map(q => ({ x: m(q.ts), y: q.high })));
+  ds[3].data = start.concat(p.map(q => ({ x: m(q.ts), y: q.tds_mgL })));
+  const limit = s.crops.find(c => c.crop === s.selected_crop).limit_mgL;
+  fcChart.options.plugins.bands = { lines: [{ y: limit, color: css("--critical"), label: `${s.selected_crop} limit ${fmt(limit)}` }] };
+  fcChart.update();
 }
 
 // ---------- RO mixture panel ----------
@@ -261,7 +314,7 @@ startPolling((s, err) => {
   renderChrome(s, err);
   if (!s) return;
   $("wa-mode").textContent = s.services.whatsapp === "live" ? "· live" : "· dry-run";
-  renderStatus(s); renderSensors(s); renderVerdict(s); renderBlend(s); renderHealth(s); renderML(s);
+  renderStatus(s); renderSensors(s); renderVerdict(s); renderBlend(s); renderForecast(s); renderHealth(s); renderML(s);
   if (first) { refreshHistory(); refreshTables(); }
 });
 setInterval(refreshHistory, 10000);

@@ -17,7 +17,7 @@ const AR = {
   "Cannot reach the monitor backend": "لا يمكن الوصول إلى جهاز المراقبة", "Well monitor offline": "جهاز المراقبة غير متصل",
   "last seen": "آخر ظهور", "more": "أخرى", "suspect": "مشكوك فيه", "Fix the water first": "عالج المياه أولاً",
   "online": "متصل", "offline": "غير متصل", "Monitor": "جهاز المراقبة", "Open alerts": "تنبيهات مفتوحة",
-  "Readings (24 h)": "قراءات (24 ساعة)", "Salt trend": "اتجاه الملوحة", "none": "لا يوجد",
+  "Readings (24 h)": "قراءات (24 ساعة)", "Salt trend": "اتجاه الملوحة", "limit in": "الحد خلال", "min": "دقيقة", "h": "ساعة", "days": "يوم", "none": "لا يوجد",
   "Mix ratio": "نسبة الخلط", "Run RO": "تشغيل التحلية", "Clean RO water": "مياه محلاة", "Target salt level": "الملوحة المستهدفة",
   "Mode": "الوضع", "Blend": "خلط", "No RO": "بدون تحلية", "Treat first": "عالج أولاً", "Unknown": "غير معروف",
   "RO water": "مياه التحلية", "well water": "مياه البئر", "well": "بئر", "AI explanation": "شرح بالذكاء الاصطناعي",
@@ -110,16 +110,19 @@ function renderPlan(s) {
 function renderKpis(s) {
   const open = s.alerts_open || [];
   const f = s.forecast;
-  const trend = !f ? t("Not enough data yet") : t({ rising: "Getting saltier", falling: "Improving", stable: "Stable" }[f.trend] || "Stable");
+  const arrow = !f ? "" : { rising: "↑ ", falling: "↓ ", stable: "→ " }[f.trend];
+  const eta = m => m < 60 ? `${fmt(m)} ${t("min")}` : m < 2880 ? `${fmt(m / 60, 1)} ${t("h")}` : `${fmt(m / 1440)} ${t("days")}`;
+  const trend = !f ? t("Not enough data yet") : arrow + t({ rising: "Getting saltier", falling: "Improving", stable: "Stable" }[f.trend]);
+  const sub = f && f.minutes_to_limit != null ? `${t("limit in")} ~${eta(f.minutes_to_limit)}` : "";
   const cells = [
     ["wifi", "Monitor", s.device.online ? `${t("online")} · ${agoText(s.device.last_seen_s)}` : t("offline")],
     ["bell", "Open alerts", open.length ? `${open.length}` : t("none")],
     ["activity", "Readings (24 h)", fmt(s.stats_24h ? s.stats_24h.count : null)],
-    ["trend", "Salt trend", trend],
+    ["trend", "Salt trend", trend, sub],
   ];
-  $("kpis").innerHTML = cells.map(([ic, label, val]) =>
+  $("kpis").innerHTML = cells.map(([ic, label, val, sub]) =>
     `<div class="kpi"><div class="ic-circle">${icon(ic)}</div><div style="min-width:0"><div class="label">${esc(t(label))}</div>
-      <div class="value" title="${esc(val)}">${esc(val)}</div></div></div>`).join("");
+      <div class="value" title="${esc(val)}">${esc(val)}</div>${sub ? `<div class="label">${esc(sub)}</div>` : ""}</div></div>`).join("");
 }
 
 const TODO_ICONS = [

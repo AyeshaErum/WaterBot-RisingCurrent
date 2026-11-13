@@ -8,7 +8,7 @@ import db
 import ingest
 import llm
 import notify_whatsapp
-from analysis import blend, health, rules
+from analysis import blend, forecast, health, rules
 from config import CONFIG
 
 STATE = None  # latest snapshot, read by every consumer (dashboard, NAO, WhatsApp, LLM)
@@ -61,8 +61,9 @@ def build_snapshot(rows, device, crop, cfg, now=None, blend_cfg=None):
         "crops": crops,
         "selected_crop": crop,
         "thresholds": {"ph": cfg["ph"], "turbidity_ntu": cfg["turbidity_ntu"],
-                       "tank_depth_cm": cfg["level"]["tank_depth_cm"]},
-        "forecast": None,     # Phase 6
+                       "tank_depth_cm": cfg["level"]["tank_depth_cm"],
+                       "forecast_stable": cfg["forecast"]["stable_slope_mgL_per_min"]},
+        "forecast": forecast.compute(rows, limit, cfg["forecast"], trusted=trusted_tds is not None),
         "source_ml": None,    # Phase 7
         "blend": blend.compute(verdict["status"], trusted_tds, limit, blend_cfg or cfg["blend"]),
         "alerts_open": [],    # filled by alerts.process in loop()

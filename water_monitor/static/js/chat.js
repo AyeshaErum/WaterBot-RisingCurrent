@@ -33,8 +33,10 @@ function renderInsight(el, s) {
   if (a.status === "pending") {
     text = ct("Analysing with AI…"); by = ""; buttons = "";
   } else if (showAnalysis) {
-    text = a.dashboard_explanation;
-    by = a.generated_by === "llm" ? (a.trigger === "alert" ? ct("AI analysis of the alert") : ct("AI analysis (you asked)"))
+    // the LLM text is a snapshot of when it ran (show the time); the offline fallback is just the live template
+    const llmText = a.generated_by === "llm";
+    text = llmText ? a.dashboard_explanation : s.narrative.dashboard_explanation;
+    by = llmText ? `${a.trigger === "alert" ? ct("AI analysis of the alert") : ct("AI analysis (you asked)")} · ${new Date(a.ready_at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
       : ct("AI unavailable – showing offline analysis");
     buttons = `<button class="btn small-btn" data-wa>${icon("send")}${esc(ct("Send to WhatsApp"))}</button>`;
   } else {
@@ -47,7 +49,8 @@ function renderInsight(el, s) {
   el.innerHTML = `${icon("sparkles")}<div style="flex:1;min-width:0"><div>${esc(text)}</div>
     <div class="insight-foot"><span class="by">${esc(by)}</span><span>${buttons}</span></div></div>`;
   const wa = el.querySelector("[data-wa]");
-  if (wa) wa.onclick = () => sendToWhatsApp([a.dashboard_explanation, a.whatsapp_actions].filter(Boolean).join("\n\n"), wa);
+  const src = a.generated_by === "llm" ? a : s.narrative;  // same text the strip shows
+  if (wa) wa.onclick = () => sendToWhatsApp([src.dashboard_explanation, src.whatsapp_actions].filter(Boolean).join("\n\n"), wa);
   const ex = el.querySelector("[data-explain]");
   if (ex) ex.onclick = async () => { ex.disabled = true; await api("/api/v1/analysis", { method: "POST" }).catch(() => {}); };
 }
