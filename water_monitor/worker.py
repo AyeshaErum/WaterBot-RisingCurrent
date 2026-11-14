@@ -8,10 +8,11 @@ import db
 import ingest
 import llm
 import notify_whatsapp
-from analysis import anomaly, blend, forecast, health, rules
+from analysis import anomaly, blend, forecast, health, predict, rules
 from config import CONFIG
 
 STATE = None  # latest snapshot, read by every consumer (dashboard, NAO, WhatsApp, LLM)
+PREDICTIONS = None  # latest full prediction result (incl. chart series), served by /api/v1/predictions
 SMOOTH_N = 5
 
 
@@ -110,10 +111,20 @@ def apply_anomaly(snap, rows, detector, conn):
         anomaly.record(conn, rows[-1]["ts"], res)
 
 
+def apply_predictions(snap, predictor, conn, tick):
+    """Forecast / risk / early warning. Evaluated every `every_n_ticks`; in between the last result is reused.
+    The snapshot gets the compact part; chart series are served by /api/v1/predictions only."""
+    global PREDICTIONS
+    if PREDICTIONS is None or tick % CONFIG["predict"]["every_n_ticks"] == 0:
+        PREDICTIONS = predictor.compute(conn, snap, CONFIG)
+    snap["predictions"] = {k: v for k, v in PREDICTIONS.items() if k != "forecasts"}
+
+
 def loop():
     global STATE
     tick = 0
     detector = anomaly.Detector(CONFIG["anomaly"])
+    predictor = predict.Predictor(CONFIG["predict"])
     while True:
         conn = db.connect()
         try:
@@ -121,6 +132,7 @@ def loop():
             rows = _recent_rows(conn)
             snap = build_snapshot(rows, ingest.DEVICE, crop, CONFIG, blend_cfg=blend_config())
             apply_anomaly(snap, rows, detector, conn)
+            apply_predictions(snap, predictor, conn, tick)
             snap["alerts_open"], opened = alerts.process(snap, rows, CONFIG, conn)
             snap["stats_24h"] = stats_24h(conn)
             snap["actions"] = llm.action_lines(snap)

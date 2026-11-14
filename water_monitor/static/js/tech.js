@@ -444,10 +444,101 @@ $("range").onclick = e => {
   refreshHistorical();
 };
 
+// ---------- predictive tab ----------
+
+const RISK_CLASS = { active: "st-critical", high: "st-critical", medium: "st-warning", low: "st-good", unknown: "st-unknown" };
+const RISK_TEXT = { active: "active now", high: "high", medium: "medium", low: "low", unknown: "unknown" };
+const horizonText = m => (m < 60 ? `${m} min` : m < 1440 ? `${m / 60} h` : `${m / 1440} day`);
+const predCharts = {};
+let predBusy = false, lastPred = null;
+
+function predChart(canvas) {
+  return new Chart(canvas, {
+    type: "line",
+    data: { datasets: [
+      { label: "Recent average", data: [], borderColor: css("--series"), borderWidth: 2, pointRadius: 0, tension: 0.2 },
+      { label: "Low", data: [], borderWidth: 0, pointRadius: 0, fill: false },
+      { label: "95 % band", data: [], borderWidth: 0, pointRadius: 0, fill: "-1", backgroundColor: css("--band") },
+      { label: "Forecast", data: [], borderColor: css("--series"), borderWidth: 2, borderDash: [6, 4], pointRadius: 0 },
+    ] },
+    options: {
+      animation: false, responsive: true, maintainAspectRatio: false,
+      interaction: { mode: "nearest", axis: "x", intersect: false },
+      plugins: { legend: { display: false }, bands: {},
+        tooltip: { filter: i => i.dataset.label !== "Low",
+          callbacks: { title: i => `${i[0].parsed.x > 0 ? "+" : ""}${fmt(i[0].parsed.x, 0)} min` } } },
+      scales: {
+        x: { type: "linear", ticks: { color: css("--muted"), maxTicksLimit: 7, callback: v => `${v > 0 ? "+" : ""}${fmt(v, 0)} min` }, grid: { display: false } },
+        y: { ticks: { color: css("--muted") }, grid: { color: css("--grid") } },
+      },
+    },
+    plugins: [bandsPlugin],
+  });
+}
+
+async function refreshPredictions() {
+  if (predBusy || !snap) return;
+  predBusy = true;
+  try {
+    lastPred = await api("/api/v1/predictions");
+    renderPredictions(lastPred);
+  } catch (e) {
+    $("pred-kpis").innerHTML = `<div class="kpi"><div style="min-width:0"><div class="label">Predictions</div><div class="value">not ready: ${esc(e.message)}</div></div></div>`;
+  } finally { predBusy = false; }
+}
+
+function renderPredictions(p) {
+  const open = (snap.alerts_open || []).filter(a => a.type === "predicted_breach");
+  const worst = ["active", "high", "medium", "low", "unknown"].find(r => p.hazards.some(h => h.risk === r));
+  const cells = [
+    ["trend", "Forecast range", p.max_horizon_min ? `up to ${horizonText(p.max_horizon_min)} ahead` : "not enough history yet"],
+    ["alert", "Early warnings open", open.length ? String(open.length) : "none"],
+    ["target", "Highest risk", worst ? RISK_TEXT[worst] : "—"],
+    ["clock", "Warning lead time", `${horizonText(p.lead_min)} · opens at ≥ ${fmt(p.warn_probability * 100)} %`],
+  ];
+  $("pred-kpis").innerHTML = cells.map(([ic, label, val]) =>
+    `<div class="kpi"><div class="ic-circle">${icon(ic)}</div><div style="min-width:0"><div class="label">${esc(label)}</div>
+      <div class="value" title="${esc(val)}">${esc(val)}</div></div></div>`).join("");
+
+  $("pred-warn-hint").textContent = `· looks ${horizonText(p.lead_min)} ahead`;
+  $("pred-warnings").innerHTML = open.length
+    ? open.map(a => `<div class="list-row"><div class="ic-circle">${icon("alert")}</div>
+        <div class="label">${esc(a.message)}<div class="small muted">since ${esc(localTime(a.opened_at))}</div></div></div>`).join("")
+    : `<div class="list-row"><div class="ic-circle">${icon("check")}</div>
+        <div class="label">No early warnings – nothing is expected to cross a limit within ${esc(horizonText(p.lead_min))}.</div></div>`;
+
+  const pc = v => (v == null ? `<td class="num muted" title="not enough history for this horizon">–</td>`
+    : `<td class="num" style="${v >= 0.5 ? "font-weight:700;color:var(--critical)" : v >= 0.2 ? "font-weight:600;color:#a06b00" : ""}">${fmt(v * 100)} %</td>`);
+  $("pred-risk").innerHTML = `<tr><th>Hazard</th><th>Risk</th>${p.horizons_min.map(h => `<th class="num">in ${esc(horizonText(h))}</th>`).join("")}<th>Why</th></tr>` +
+    p.hazards.map(h => `<tr><td>${esc(h.label)}${h.limit != null ? `<div class="small muted">limit ${fmt(h.limit, h.sensor === "ph" ? 1 : 0)} ${esc(h.unit)}</div>` : ""}</td>
+      <td><span class="pill ${RISK_CLASS[h.risk]}"><span class="dot"></span>${esc(RISK_TEXT[h.risk])}</span></td>
+      ${p.horizons_min.map(m => (h.sensor ? pc(h.probs[String(m)]) : `<td class="num muted">–</td>`)).join("")}
+      <td class="small">${esc(h.reason)}</td></tr>`).join("");
+
+  if (!hasChart) return;
+  const th = thresholdOpts(snap);
+  const lines = key => (th[key] || {});
+  for (const x of SENSORS) {
+    if (!predCharts[x.key]) predCharts[x.key] = predChart($(`p-${x.key}`));
+    const c = predCharts[x.key], f = p.forecasts[x.key];
+    const [obs, lo, hi, proj] = c.data.datasets;
+    if (!f) { for (const d of c.data.datasets) d.data = []; c.options.plugins.bands = lines(x.key); c.update(); continue; }
+    obs.data = f.observed;
+    proj.data = f.projection.map(q => ({ x: q.x, y: q.y }));
+    lo.data = f.projection.map(q => ({ x: q.x, y: q.low }));
+    hi.data = f.projection.map(q => ({ x: q.x, y: q.high }));
+    c.options.plugins.bands = lines(x.key);
+    Object.assign(c.options.scales.y, yRange(x.key, f.observed.map(q => q.y).concat(f.projection.map(q => q.y)), snap));
+    c.update();
+  }
+  $("p-tds-note").textContent = `· dashed = ${snap.selected_crop} limit`;
+}
+
 // ---------- tabs ----------
 
+const TABS = { live: "", history: "#historical", predictive: "#predictive" };
 function showTab(name) {
-  if (!["live", "history"].includes(name)) name = "live";
+  if (!(name in TABS)) name = "live";
   document.querySelectorAll(".tab").forEach(b => {
     const on = b.dataset.tab === name;
     b.classList.toggle("active", on);
@@ -455,8 +546,10 @@ function showTab(name) {
   });
   $("tab-live").hidden = name !== "live";
   $("tab-history").hidden = name !== "history";
-  history.replaceState(null, "", name === "history" ? "#historical" : location.pathname);
+  $("tab-predictive").hidden = name !== "predictive";
+  history.replaceState(null, "", TABS[name] || location.pathname);
   if (name === "history") refreshHistorical();
+  else if (name === "predictive") refreshPredictions();
   else Object.values(charts).forEach(c => c.resize());
 }
 document.querySelectorAll(".tab").forEach(b => { b.onclick = () => showTab(b.dataset.tab); });
@@ -472,10 +565,12 @@ startPolling((s, err) => {
   renderStatus(s); renderSensors(s); renderVerdict(s); renderBlend(s); renderForecast(s); renderHealth(s); renderML(s);
   if (first) {
     refreshHistory(); refreshTables();
-    if (location.hash === "#historical") showTab("history");
+    const fromHash = Object.keys(TABS).find(k => TABS[k] && TABS[k] === location.hash);
+    if (fromHash) showTab(fromHash);
   }
 });
 setInterval(refreshHistory, 10000);
 setInterval(refreshTables, 10000);
 setInterval(() => { if (!$("tab-history").hidden) refreshHistorical(); }, 30000);
+setInterval(() => { if (!$("tab-predictive").hidden) refreshPredictions(); }, 10000);
 if (!hasChart) console.warn("Chart.js not loaded (offline?) – charts hidden");

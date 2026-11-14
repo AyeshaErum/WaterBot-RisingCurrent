@@ -12,6 +12,7 @@
   <div class="tabs" role="tablist" aria-label="Technical view sections">
     <button class="tab active" type="button" role="tab" id="tabbtn-live" data-tab="live" aria-selected="true" aria-controls="tab-live"><svg class="i" data-icon="activity"></svg>Live</button>
     <button class="tab" type="button" role="tab" id="tabbtn-history" data-tab="history" aria-selected="false" aria-controls="tab-history"><svg class="i" data-icon="clock"></svg>Historical</button>
+    <button class="tab" type="button" role="tab" id="tabbtn-predictive" data-tab="predictive" aria-selected="false" aria-controls="tab-predictive"><svg class="i" data-icon="trend"></svg>Predictive</button>
   </div>
 
   <!-- ============ LIVE ============ -->
@@ -116,6 +117,38 @@
       <section class="card" id="messages-card"><h3>WhatsApp message log <span class="hint" id="wa-mode"></span></h3>
         <div class="table-scroll"><table id="messages"></table></div></section>
     </div>
+  </div>
+
+  <!-- ============ PREDICTIVE ============ -->
+  <div id="tab-predictive" role="tabpanel" aria-labelledby="tabbtn-predictive" hidden>
+    <section class="card kpis" id="pred-kpis"></section>
+
+    <div class="row two">
+      <section class="card"><h3>Early warnings <span class="hint" id="pred-warn-hint"></span></h3>
+        <div id="pred-warnings"></div></section>
+      <section class="card"><h3>How the prediction works</h3>
+        <ul class="small" style="margin:0;padding-inline-start:18px;line-height:1.7">
+          <li>A straight-line trend is fitted to recent averages of each sensor and extended forward with an <b>uncertainty band</b> that widens with distance.</li>
+          <li><b>Probability</b> = the share of that band beyond the limit at that time ahead.</li>
+          <li>A horizon only appears once there is enough history behind it (looking ahead at most 2× the data used), so a 24 h outlook needs about 13 h of data.</li>
+          <li>An <b>early warning</b> opens when the chance of crossing within the lead time stays high for several checks in a row, and closes when it drops.</li>
+          <li>It is a trend extrapolation, not a physical model – sudden events (a pump failure, a salt spike) cannot be predicted.</li>
+        </ul></section>
+    </div>
+
+    <section class="card" style="margin-bottom:16px">
+      <h3>Risk outlook <span class="hint">chance of crossing the limit at each time ahead</span></h3>
+      <div class="table-scroll" style="max-height:none"><table id="pred-risk"></table></div>
+    </section>
+
+    <div class="row two">
+      <section class="card"><h3>Salinity (TDS) · mg/L <span class="hint" id="p-tds-note"></span></h3><div class="chart-box"><canvas id="p-tds_mgL"></canvas></div></section>
+      <section class="card"><h3>pH <span class="hint">shaded = ok range · dashed = unsafe</span></h3><div class="chart-box"><canvas id="p-ph"></canvas></div></section>
+      <section class="card"><h3>Turbidity · NTU</h3><div class="chart-box"><canvas id="p-turbidity_ntu"></canvas></div></section>
+      <section class="card"><h3>Water temperature · °C</h3><div class="chart-box"><canvas id="p-temp_c"></canvas></div></section>
+      <section class="card"><h3>Water level · cm</h3><div class="chart-box"><canvas id="p-water_level_cm"></canvas></div></section>
+    </div>
+    <p class="small muted">Solid = recent averages · dashed = forecast · shaded = 95 % prediction band. A chart stays empty until its sensor is trusted and enough history exists.</p>
   </div>
 {% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='js/tech.js') }}"></script>{% endblock %}

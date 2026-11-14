@@ -22,6 +22,7 @@ ACTIONS = {
     "level_drop": "Check the pump and the well",
     "sensor_fault": "Check the sensor and its cable",
     "anomaly": "Check the sensors and the water source",
+    "predicted_breach": "Act before the limit is reached – see the dashboard",
 }
 SPEECH = {
     "tds_high": "Warning. The water is too salty for {crop}. Mix it with RO water.",
@@ -31,6 +32,7 @@ SPEECH = {
     "level_drop": "Warning. The water level is dropping fast.",
     "sensor_fault": "Warning. A sensor needs checking.",
     "anomaly": "Warning. The readings look unusual.",
+    "predicted_breach": "Early warning. The water is expected to go outside the safe range soon. Please check the dashboard.",
 }
 
 _fault_ticks = {}      # key -> consecutive ticks the fault has been seen
@@ -124,6 +126,11 @@ def conditions(snap, rows, cfg):
         # open after n bad ticks, close after n good ticks (no flapping), hold during start-up
         state = None if warming_up else (True if _fault_ticks[key] >= n else (False if _ok_ticks[key] >= n else None))
         out.append(c("sensor_fault", state, msg, sensor=key, rule="trust != ok", severity="warning"))
+
+    # Early warnings from the forecast (analysis/predict.py): one alert per hazard, opened before the limit is crossed.
+    for w in (snap.get("predictions") or {}).get("warnings", []):
+        out.append({"type": "predicted_breach", "sensor": w["sensor"], "severity": "warning", "state": w["state"],
+                    "message": w["message"], "details": w["details"]})
     return out
 
 
@@ -170,7 +177,8 @@ def process(snap, rows, cfg, conn):
             aid = cur.lastrowid
             opened.append(aid)
             icon = "🚨" if cond["severity"] == "critical" else "⚠️"
-            body = (f"{icon} RisingCurrents ALERT – {well} – {hhmm}\n{cond['message']}\n"
+            kind = "EARLY WARNING" if cond["type"] == "predicted_breach" else "ALERT"
+            body = (f"{icon} RisingCurrents {kind} – {well} – {hhmm}\n{cond['message']}\n"
                     f"Status: {snap['verdict']['headline_en']}\nOpen dashboard for plan")
             if time.time() - _last_whatsapp.get(cond["type"], 0) >= cfg["alerts"]["cooldown_s"]:
                 _last_whatsapp[cond["type"]] = time.time()
@@ -184,6 +192,8 @@ def process(snap, rows, cfg, conn):
                          (cond["message"], json.dumps(cond["details"]), existing["id"]))
         elif cond["state"] is False and existing:
             conn.execute("UPDATE alerts SET closed_at=? WHERE id=?", (_now(), existing["id"]))
+            if cond["type"] == "predicted_breach":
+                continue  # a forecast that no longer holds (or came true and has its own alert) isn't "good news"
             if existing["whatsapp_sent"]:
                 notify_whatsapp.send("alert_resolved",
                                      f"✅ RisingCurrents – {well} – {hhmm}\nResolved: {existing['message']}\n"

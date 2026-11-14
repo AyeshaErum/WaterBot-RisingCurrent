@@ -50,6 +50,17 @@ anomaly:                    # Isolation Forest over all 5 sensors, trained on th
   z_extreme: 6.0            # one sensor this far out is flagged even if the forest alone would not
   confirm_ticks: 3          # the "anomaly" alert needs this many flagged readings in a row
 
+predict:                    # forecasts, hazard risk, early warning (analysis/predict.py)
+  every_n_ticks: 5          # evaluate every N worker ticks (default = every 10 s)
+  horizons_min: [15, 60, 360, 1440]
+  min_buckets: 8            # least number of time buckets a forecast line is fitted on
+  max_extrapolation_ratio: 2.0   # look ahead at most this many times the span of data used
+  lead_min: 60              # early warning looks this far ahead
+  warn_probability: 0.6     # early warning opens at/above this chance of crossing within lead_min
+  clear_probability: 0.3    # ...and closes below this
+  confirm_evals: 3          # consecutive evaluations needed to open/close (no flapping)
+  level_low_cm: 1.0         # tank counts as "running low" below this
+
 alerts:
   cooldown_s: 300
   hysteresis: 0.05          # close only when 5% back inside the limit

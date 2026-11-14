@@ -116,6 +116,14 @@ def list_anomalies():
     return jsonify([{"ts": r["ts"], "score": r["score"], "drivers": json.loads(r["drivers_json"] or "[]")} for r in rows])
 
 
+@app.route("/api/v1/predictions")
+def predictions():
+    """Forecasts (with chart series), hazard risks and early-warning state from the last evaluation."""
+    if worker.PREDICTIONS is None:
+        return jsonify({"error": "predictions not ready yet"}), 503
+    return jsonify(worker.PREDICTIONS)
+
+
 @app.route("/api/v1/telemetry/latest")
 def telemetry_latest():
     conn = db.connect()
