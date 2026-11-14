@@ -10,6 +10,7 @@ import ingest
 import llm
 import notify_whatsapp
 import worker
+from analysis import health
 from config import CONFIG
 
 app = Flask(__name__)
@@ -67,6 +68,52 @@ def history():
                         (since,)).fetchall()
     conn.close()
     return jsonify([dict(r) for r in rows])
+
+
+@app.route("/api/v1/history/series")
+def history_series():
+    """Long-range history, thinned in SQL: one avg/min/max row per time bucket (~`points` rows total)."""
+    try:
+        hours = min(max(float(request.args.get("hours", 24)), 0.1), 168)
+        points = min(max(int(request.args.get("points", 300)), 10), 1000)
+    except ValueError:
+        return jsonify({"error": "hours and points must be numbers"}), 400
+    sensors = list(health.SENSORS)  # fixed whitelist, safe to put in SQL
+    bucket_s = max(1, round(hours * 3600 / points))
+    since = db.utc_iso(datetime.now(timezone.utc) - timedelta(hours=hours))
+    cols = ", ".join(f"AVG({s}), MIN({s}), MAX({s})" for s in sensors)
+    conn = db.connect()
+    rows = conn.execute(
+        f"SELECT MIN(ts), {cols} FROM readings WHERE ts >= ? "
+        f"GROUP BY CAST(strftime('%s', ts) AS INTEGER) / ? ORDER BY 1", (since, bucket_s)).fetchall()
+    tot = conn.execute(f"SELECT COUNT(*), {cols} FROM readings WHERE ts >= ?", (since,)).fetchone()
+    conn.close()
+    out = []
+    for r in rows:
+        p = {"ts": r[0]}
+        for i, s in enumerate(sensors):
+            p[s], p[f"{s}_min"], p[f"{s}_max"] = (None if v is None else round(v, 3) for v in r[1 + 3 * i: 4 + 3 * i])
+        out.append(p)
+    summary = {"count": tot[0]}
+    for i, s in enumerate(sensors):
+        a, lo, hi = tot[1 + 3 * i: 4 + 3 * i]
+        summary[s] = {"avg": None if a is None else round(a, 3), "min": lo, "max": hi}
+    return jsonify({"hours": hours, "bucket_s": bucket_s, "points": out, "summary": summary})
+
+
+@app.route("/api/v1/anomalies")
+def list_anomalies():
+    """Readings the anomaly model flagged, newest first."""
+    try:
+        hours = min(max(float(request.args.get("hours", 24)), 0), 168)
+    except ValueError:
+        return jsonify({"error": "hours must be a number"}), 400
+    since = db.utc_iso(datetime.now(timezone.utc) - timedelta(hours=hours))
+    conn = db.connect()
+    rows = conn.execute("SELECT ts, score, drivers_json FROM anomalies WHERE ts >= ? ORDER BY ts DESC LIMIT 500",
+                        (since,)).fetchall()
+    conn.close()
+    return jsonify([{"ts": r["ts"], "score": r["score"], "drivers": json.loads(r["drivers_json"] or "[]")} for r in rows])
 
 
 @app.route("/api/v1/telemetry/latest")

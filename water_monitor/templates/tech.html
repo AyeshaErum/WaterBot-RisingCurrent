@@ -9,6 +9,13 @@
     </div>
   </div>
 
+  <div class="tabs" role="tablist" aria-label="Technical view sections">
+    <button class="tab active" type="button" role="tab" id="tabbtn-live" data-tab="live" aria-selected="true" aria-controls="tab-live"><svg class="i" data-icon="activity"></svg>Live</button>
+    <button class="tab" type="button" role="tab" id="tabbtn-history" data-tab="history" aria-selected="false" aria-controls="tab-history"><svg class="i" data-icon="clock"></svg>Historical</button>
+  </div>
+
+  <!-- ============ LIVE ============ -->
+  <div id="tab-live" role="tabpanel" aria-labelledby="tabbtn-live">
   <section class="card kpis" id="status-kpis"></section>
 
   <section class="card" style="margin-bottom:16px">
@@ -26,6 +33,7 @@
     <section class="card"><h3>Water level · cm</h3><div class="chart-box"><canvas id="c-water_level_cm"></canvas></div></section>
     <section class="card"><h3>Verdict (rules)</h3><div id="verdict-detail"></div></section>
   </div>
+  <p class="small muted legend-note"><span class="anom-dot"></span> red dot = reading flagged by the anomaly detector</p>
 
   <section class="card" id="forecast-card" style="margin-bottom:16px">
     <h3>Salinity forecast <span class="hint">linear trend of the last trusted TDS readings · shaded = ±2 standard errors</span></h3>
@@ -66,11 +74,48 @@
       <p class="small muted" id="anomaly" style="margin-top:10px"></p></section>
     <section class="card"><h3>Machine learning</h3><div id="ml"></div></section>
   </div>
+  </div>
 
-  <div class="row two">
-    <section class="card" id="alerts-card"><h3>Alerts history</h3><div class="table-scroll"><table id="alerts"></table></div></section>
-    <section class="card" id="messages-card"><h3>WhatsApp message log <span class="hint" id="wa-mode"></span></h3>
-      <div class="table-scroll"><table id="messages"></table></div></section>
+  <!-- ============ HISTORICAL ============ -->
+  <div id="tab-history" role="tabpanel" aria-labelledby="tabbtn-history" hidden>
+    <div class="toolbar">
+      <div class="seg" id="range" role="group" aria-label="Time range">
+        <button type="button" class="btn-seg" data-hours="1">1 h</button>
+        <button type="button" class="btn-seg" data-hours="6">6 h</button>
+        <button type="button" class="btn-seg active" data-hours="24">24 h</button>
+        <button type="button" class="btn-seg" data-hours="168">7 days</button>
+      </div>
+      <span class="small muted" id="hist-note"></span>
+    </div>
+
+    <div class="row two">
+      <section class="card"><h3>Summary <span class="hint" id="hist-summary-hint"></span></h3>
+        <div class="table-scroll" style="max-height:none"><table id="hist-summary"></table></div></section>
+      <section class="card"><h3>Anomalies <span class="hint">readings the detector flagged in this range</span></h3>
+        <div class="table-scroll"><table id="hist-anomalies"></table></div></section>
+    </div>
+
+    <div class="row two">
+      <section class="card"><h3>Salinity (TDS) · mg/L <span class="hint" id="h-tds-note"></span></h3>
+        <div class="chart-box"><canvas id="h-tds_mgL"></canvas></div></section>
+      <section class="card"><h3>pH <span class="hint">shaded = ok range · dashed = unsafe</span></h3>
+        <div class="chart-box"><canvas id="h-ph"></canvas></div></section>
+      <section class="card"><h3>Turbidity · NTU</h3><div class="chart-box"><canvas id="h-turbidity_ntu"></canvas></div></section>
+      <section class="card"><h3>Water temperature · °C</h3><div class="chart-box"><canvas id="h-temp_c"></canvas></div></section>
+      <section class="card"><h3>Water level · cm</h3><div class="chart-box"><canvas id="h-water_level_cm"></canvas></div></section>
+      <section class="card"><h3>How to read these charts</h3>
+        <ul class="small" style="margin:0;padding-inline-start:18px;line-height:1.7">
+          <li><b>Line</b> = average per time slot; <b>shaded band</b> = lowest to highest reading in that slot.</li>
+          <li><span class="anom-dot"></span> <b>Red dot</b> = the anomaly detector flagged a reading there.</li>
+          <li>Long ranges are averaged, so a short spike shows as a wider band rather than a thin peak.</li>
+        </ul></section>
+    </div>
+
+    <div class="row two">
+      <section class="card" id="alerts-card"><h3>Alerts history</h3><div class="table-scroll"><table id="alerts"></table></div></section>
+      <section class="card" id="messages-card"><h3>WhatsApp message log <span class="hint" id="wa-mode"></span></h3>
+        <div class="table-scroll"><table id="messages"></table></div></section>
+    </div>
   </div>
 {% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='js/tech.js') }}"></script>{% endblock %}

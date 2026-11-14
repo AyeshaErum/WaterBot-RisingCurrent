@@ -40,6 +40,16 @@ health:
   spike_z: 4.0
   stale_after_s: 30         # newest reading older than this → every sensor "offline"
 
+anomaly:                    # Isolation Forest over all 5 sensors, trained on the device's own recent data
+  train_hours: 24
+  min_train_rows: 200       # below this the model stays "not trained yet"
+  max_train_rows: 3000      # evenly thinned if there are more
+  retrain_s: 600
+  contamination: 0.01
+  z_min: 3.0                # a flagged reading must also sit >= z_min std-devs from normal on some sensor
+  z_extreme: 6.0            # one sensor this far out is flagged even if the forest alone would not
+  confirm_ticks: 3          # the "anomaly" alert needs this many flagged readings in a row
+
 alerts:
   cooldown_s: 300
   hysteresis: 0.05          # close only when 5% back inside the limit

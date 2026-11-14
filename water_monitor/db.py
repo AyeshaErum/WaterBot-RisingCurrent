@@ -36,6 +36,11 @@ CREATE TABLE IF NOT EXISTS messages_log (
   ts TEXT, channel TEXT, kind TEXT, body TEXT, status TEXT, error TEXT
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS anomalies (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL UNIQUE,   -- ts of the flagged reading
+  score REAL, drivers_json TEXT
+);
 """
 
 # Columns the old readings table may be missing: name -> type/default

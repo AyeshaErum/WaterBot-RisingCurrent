@@ -101,7 +101,8 @@ def conditions(snap, rows, cfg):
         c("level_drop", level_state,
           f"Water level dropping {abs(rate or 0):.2f} cm/min",
           rate, -drop, "cm/min", "water_level_cm", "level slope < -drop_cm_per_min_warn", "warning"),
-        c("anomaly", bool(h.get("anomaly")), f"Unusual readings (anomaly score {h.get('anomaly_score')})",
+        c("anomaly", bool(h.get("anomaly")), f"Unusual readings ({', '.join(SENSOR_NAMES.get(s, s) for s in h.get('anomaly_drivers') or []) or 'several sensors'}; "
+          f"anomaly score {h.get('anomaly_score')})",
           h.get("anomaly_score"), None, None, None, "isolation forest", "warning"),
     ]
 

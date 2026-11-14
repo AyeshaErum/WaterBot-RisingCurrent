@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Rising Currents – Farm{% endblock %}
+{% block head %}<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>{% endblock %}
 {% block topactions %}
   <button class="btn" id="lang" type="button"><svg class="i" data-icon="globe"></svg><span>العربية</span></button>
 {% endblock %}
@@ -45,6 +46,9 @@
   </div>
 
   <div class="insight" id="insight">…</div>
+  <div class="insight" id="anomaly-note" hidden>
+    <svg class="i" data-icon="alert"></svg><div id="anomaly-text"></div>
+  </div>
 
   <section class="card kpis" id="kpis"></section>
 
@@ -66,9 +70,21 @@
     </section>
   </div>
 
-  <section class="card">
+  <section class="card" style="margin-bottom:16px">
     <h3><span data-i18n="Water conditions">Water conditions</span> <span class="hint" data-i18n="min / max over the last 24 h">min / max over the last 24 h</span></h3>
     <div class="conditions" id="conditions"></div>
+  </section>
+
+  <section class="card">
+    <h3><span data-i18n="Salt level history">Salt level history</span></h3>
+    <div class="toolbar">
+      <div class="seg" id="salt-range" role="group">
+        <button type="button" class="btn-seg active" data-hours="24" data-i18n="Today">Today</button>
+        <button type="button" class="btn-seg" data-hours="168" data-i18n="Last 7 days">Last 7 days</button>
+      </div>
+      <span class="small muted" id="salt-hist-note"></span>
+    </div>
+    <div class="chart-box"><canvas id="salt-history"></canvas></div>
   </section>
 {% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='js/farm.js') }}"></script>{% endblock %}
