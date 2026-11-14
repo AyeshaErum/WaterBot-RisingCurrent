@@ -24,13 +24,15 @@ ACTIONS = {
     "anomaly": "Check the sensors and the water source",
 }
 SPEECH = {
-    "tds_high": "Warning. The water is too salty for {crop}. Mix it with RO water.",
-    "ph_low": "Warning. The water is too acidic. Do not irrigate.",
-    "ph_high": "Warning. The water is too alkaline. Do not irrigate.",
-    "turbidity_high": "Warning. The water is very cloudy. Do not irrigate.",
-    "level_drop": "Warning. The water level is dropping fast.",
-    "sensor_fault": "Warning. A sensor needs checking.",
-    "anomaly": "Warning. The readings look unusual.",
+    # NAO says "Alert!" first, then this (the issue), then the remediation from /ask
+    "tds_high": "The water is too salty for {crop}. Salt is {value:,.0f} milligrams per litre, "
+                "and the {crop} limit is {limit:,.0f}.",
+    "ph_low": "The water is too acidic. The pH is {value:.1f}, below the safe minimum of {limit}.",
+    "ph_high": "The water is too alkaline. The pH is {value:.1f}, above the safe maximum of {limit}.",
+    "turbidity_high": "The water is very cloudy, {value:.0f} N T U.",
+    "level_drop": "The water level is dropping fast.",
+    "sensor_fault": "I am not getting any data from the well monitor.",
+    "anomaly": "The readings look unusual.",
 }
 
 _fault_ticks = {}      # key -> consecutive ticks the fault has been seen
@@ -105,29 +107,24 @@ def conditions(snap, rows, cfg):
           h.get("anomaly_score"), None, None, None, "isolation forest", "warning"),
     ]
 
-    # Sensor faults: one "device" alert if everything is offline, else one per sensor.
+    # Sensor fault: only when the whole monitor is offline. Single "suspect" sensors (e.g. turbidity at
+    # the ADC limit) are NOT alerts - they show in the Technical view and make the verdict provisional.
     n = cfg["alerts"]["fault_confirm_ticks"]
     warming_up = time.time() - STARTED < cfg["alerts"]["startup_grace_s"]
-    sensors = list(SENSOR_NAMES)
-    all_off = all(h[s]["trust"] == "offline" for s in sensors)
-    faults = {"device": all_off}
-    for s in sensors:
-        faults[s] = not all_off and not ok(s)
+    faults = {"device": all(h[s]["trust"] == "offline" for s in SENSOR_NAMES)}
     for key, bad in faults.items():
         _fault_ticks[key] = _fault_ticks.get(key, 0) + 1 if bad else 0
         _ok_ticks[key] = 0 if bad else _ok_ticks.get(key, 0) + 1
-        if key == "device":
-            msg = "No data from the well monitor: " + "; ".join(h["tds_mgL"]["reasons"])
-        else:
-            msg = f"{SENSOR_NAMES[key]} sensor {h[key]['trust']}: " + "; ".join(h[key]["reasons"])
+        msg = "No data from the well monitor: " + "; ".join(h["tds_mgL"]["reasons"])
         # open after n bad ticks, close after n good ticks (no flapping), hold during start-up
         state = None if warming_up else (True if _fault_ticks[key] >= n else (False if _ok_ticks[key] >= n else None))
         out.append(c("sensor_fault", state, msg, sensor=key, rule="trust != ok", severity="warning"))
     return out
 
 
-def _speech(type_, crop):
-    return SPEECH[type_].format(crop=crop.replace("_", " "))
+def _speech(cond, crop):
+    d = cond["details"]
+    return SPEECH[cond["type"]].format(crop=crop.replace("_", " "), value=d["value"] or 0, limit=d["limit"])
 
 
 def _robot_event(conn, kind, alert_id, type_, severity, speech):
@@ -176,7 +173,7 @@ def process(snap, rows, cfg, conn):
                 notify_whatsapp.send("alert_open", body)
                 conn.execute("UPDATE alerts SET whatsapp_sent=1 WHERE id=?", (aid,))
             _robot_event(conn, "alert_open", aid, cond["type"], cond["severity"],
-                         _speech(cond["type"], snap["selected_crop"]))
+                         _speech(cond, snap["selected_crop"]))
         elif existing and cond["state"] is not False and cond["message"] != existing["message"]:
             # still open: keep the text live (current value, current crop); no new WhatsApp/NAO event
             conn.execute("UPDATE alerts SET message=?, details_json=? WHERE id=?",

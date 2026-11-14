@@ -33,14 +33,13 @@ def test_send_text_requires_text(client):
 
 def test_listen_commands_answers_and_memory(client, monkeypatch):
     import voice
-    heard = iter(["What should I do today?", "and why?", "follow me", "okay goodbye"])
+    heard = iter(["What should I do today?", "and why?", "okay goodbye"])
     monkeypatch.setattr(voice, "transcribe", lambda wav: next(heard))
     seen = []
     real_ask = llm.ask
-    monkeypatch.setattr(llm, "ask", lambda q, s, history=None: seen.append(history) or real_ask(q, s, history))
+    monkeypatch.setattr(llm, "ask", lambda q, s, history=None, timeout_s=None: seen.append(history) or real_ask(q, s, history, timeout_s))
     r = client.post("/api/v1/listen?new=1", data=b"wav").get_json()
     assert r["heard"] == "What should I do today?" and "RO" in r["answer"]
     client.post("/api/v1/listen", data=b"wav")
     assert seen[1][0]["farmer"] == "What should I do today?"      # follow-up sees the earlier turn
-    assert client.post("/api/v1/listen", data=b"wav").get_json()["command"] == "follow"
     assert client.post("/api/v1/listen", data=b"wav").get_json()["command"] == "bye"

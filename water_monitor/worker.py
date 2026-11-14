@@ -79,6 +79,9 @@ def _recent_rows(conn):
     return [dict(r) for r in reversed(rows)]
 
 
+LLM_ALERT_TYPES = ("tds_high", "ph_low", "ph_high", "turbidity_high", "level_drop")
+
+
 def announce_analysis(a):
     """Alert analysis ready -> NAO speaks it (dashboard reads it from the snapshot)."""
     if a.get("trigger") == "alert":
@@ -110,8 +113,11 @@ def loop():
             snap["stats_24h"] = stats_24h(conn)
             snap["actions"] = llm.action_lines(snap)
             snap["narrative"] = llm.template_narrative(snap)  # offline summary, no LLM call
-            if opened:  # the ONLY automatic LLM call: once per batch of newly opened alerts
-                llm.request_analysis(snap, "alert", opened, on_ready=announce_analysis)
+            # the ONLY automatic LLM call: once per batch of newly opened THRESHOLD alerts
+            # (sensor faults / anomalies flap and would burn LLM credits)
+            real = [a["id"] for a in snap["alerts_open"] if a["id"] in opened and a["type"] in LLM_ALERT_TYPES]
+            if real:
+                llm.request_analysis(snap, "alert", real, on_ready=announce_analysis)
             snap["analysis"] = dict(llm.ANALYSIS)
             STATE = snap  # publish only once complete
             tick += 1

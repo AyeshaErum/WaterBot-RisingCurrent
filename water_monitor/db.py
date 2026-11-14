@@ -72,6 +72,9 @@ def init(path=None):
         conn.execute("UPDATE readings SET ts=?, time_source='laptop' WHERE id=?",
                      (utc_iso(local.astimezone(timezone.utc)), r["id"]))
     conn.execute("CREATE INDEX IF NOT EXISTS idx_readings_ts ON readings(ts)")
+    # per-sensor fault alerts were removed: close any left open so no stale banner stays
+    conn.execute("UPDATE alerts SET closed_at=? WHERE type='sensor_fault' AND sensor!='device' "
+                 "AND closed_at IS NULL", (utc_iso(),))
     conn.commit()
     conn.close()
 

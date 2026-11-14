@@ -64,7 +64,7 @@ def template_narrative(snap):
     if status == "SAFE":
         text = (f"Salinity is {tds:,.0f} mg/L, below the {crop} limit of {limit:,} mg/L, "
                 f"so the water is safe to irrigate {crop}. No RO treatment is needed today.")
-        speech = f"The water is safe for {crop}. Salt is {tds:,.0f} milligrams per litre."
+        speech = f"The water is safe for {crop}."
     elif status == "BLEND" and b.get("mode") == "blend":
         s = b["savings"]
         text = (f"Salinity is {tds:,.0f} mg/L, above the {crop} limit of {limit:,} mg/L, so do not use it directly on {crop}. "
@@ -223,6 +223,7 @@ def _llm(system, user, deadline_s):
         return box["text"]
     except Exception as e:
         STATUS["last_error"] = f"{type(e).__name__}: {e}"[:300]
+        STATUS["last_error_at"] = time.time()
         print(f"[llm] {STATUS['last_error']}")
         raise
 
@@ -299,6 +300,8 @@ def keyword_answer(question, snap):
             ok = tds <= cfg["limit_mgL"]
             return (f"Salinity is {tds:,.0f} mg/L; the {name} limit is {cfg['limit_mgL']:,} mg/L, "
                     f"so it is {'within' if ok else 'above'} the limit for {name}.")
+    if any(w in q for w in ("fix", "resolve", "solve", "remed")):
+        return template_narrative(snap)["nao_speech"]
     if any(w in q for w in ("what should", "what do", "action", "plan", "do now")) or "ماذا" in question:
         return " ".join(f"{i}. {a}." for i, a in enumerate(action_lines(snap)[:3], 1))
     if any(w in q for w in ("worse", "trend", "getting", "future", "forecast")):
@@ -328,16 +331,20 @@ def keyword_answer(question, snap):
     return f"{head}. {v['reasons'][0] if v['reasons'] else ''}".strip()
 
 
-def ask(question, snap, history=None):
+def ask(question, snap, history=None, timeout_s=None):
     """Answer a free question from live data. Returns {answer, status_color, generated_by, error?}.
     history: earlier turns of a NAO conversation [{farmer, you}], so follow-ups like "why?" make sense."""
     out = {"status_color": STATUS_COLOR[snap["verdict"]["status"]]}
+    if timeout_s and STATUS["last_error"] and time.time() - STATUS.get("last_error_at", 0) < 120:
+        # voice: the LLM just failed (no credits / down) - answer instantly instead of waiting again
+        return {**out, "answer": keyword_answer(question, snap), "generated_by": "template",
+                "error": "LLM skipped: failed recently"}
     try:
         data = {"question": question, "live_data": _compact(snap)}
         if history:
             data["conversation_so_far"] = history
         payload = json.dumps(data, ensure_ascii=False)
-        answer = _llm(ASK_PROMPT, payload, CONFIG["llm"]["ask_timeout_s"]).strip()
+        answer = _llm(ASK_PROMPT, payload, timeout_s or CONFIG["llm"]["ask_timeout_s"]).strip()
         answer = re.sub(r"^```\w*\s*|\s*```$", "", answer).replace("**", "").strip()
         if not answer:
             raise ValueError("empty answer")

@@ -1,6 +1,7 @@
 """Flask app: routes only. Data collection is ingest.py, analysis is worker.py."""
 import json
 import threading
+import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
 
@@ -121,12 +122,15 @@ def messages():
 @app.route("/api/v1/ask", methods=["POST"])
 def ask():
     """Free question from the chat bubble or NAO. LLM sees live data; keyword fallback offline."""
-    q = ((request.get_json(silent=True) or {}).get("question") or "").strip()
+    body = request.get_json(silent=True) or {}
+    q = (body.get("question") or "").strip()
     if not q:
         return jsonify({"error": "question is required"}), 400
     if worker.STATE is None:
         return jsonify({"error": "snapshot not ready yet"}), 503
-    return jsonify(llm.ask(q[:500], worker.STATE))
+    # voice=true (NAO): don't keep a robot silent waiting for a slow LLM
+    return jsonify(llm.ask(q[:500], worker.STATE,
+                           timeout_s=CONFIG["voice"]["llm_timeout_s"] if body.get("voice") else None))
 
 
 CONVERSATION = deque(maxlen=CONFIG["voice"]["history_turns"])  # ponytail: one robot, one conversation
@@ -140,18 +144,25 @@ def listen():
         return jsonify({"error": "snapshot not ready yet"}), 503
     if request.args.get("new") == "1":
         CONVERSATION.clear()
+    t0 = time.time()
     try:
         heard = voice.transcribe(request.get_data())
     except Exception as e:
         return jsonify({"error": f"speech-to-text failed: {e}"[:200]}), 500
+    stt_s = round(time.time() - t0, 1)
+    print(f"[nao] farmer said: {heard!r} ({stt_s} s)")
     if not heard:
         return jsonify({"heard": ""})
     cmd = voice.command(heard)
     if cmd:
-        return jsonify({"heard": heard, "command": cmd})
-    out = llm.ask(heard[:500], worker.STATE, history=list(CONVERSATION))
+        return jsonify({"heard": heard, "command": cmd, "stt_s": stt_s})
+    t1 = time.time()
+    out = llm.ask(heard[:500], worker.STATE, history=list(CONVERSATION),
+                  timeout_s=CONFIG["voice"]["llm_timeout_s"])
+    answer_s = round(time.time() - t1, 1)
     CONVERSATION.append({"farmer": heard, "you": out["answer"]})
-    return jsonify({"heard": heard, **out})
+    print(f"[nao] answer ({out['generated_by']}, {answer_s} s): {out['answer']}")
+    return jsonify({"heard": heard, "stt_s": stt_s, "answer_s": answer_s, **out})
 
 
 @app.route("/api/v1/analysis", methods=["GET", "POST"])
@@ -229,4 +240,5 @@ if __name__ == "__main__":
     db.init()
     threading.Thread(target=ingest.loop, daemon=True).start()
     threading.Thread(target=worker.loop, daemon=True).start()
+    threading.Thread(target=voice.load, daemon=True).start()
     app.run(host="0.0.0.0", port=5000, debug=False)

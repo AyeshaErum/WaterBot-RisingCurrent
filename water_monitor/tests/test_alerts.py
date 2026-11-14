@@ -77,15 +77,12 @@ def test_whatsapp_cooldown_on_reopen(env):
     assert sent == ["alert_open", "alert_resolved"]
 
 
-def test_sensor_fault_needs_confirmation(env):
+def test_single_suspect_sensor_is_not_an_alert(env):
     conn, _ = env
-    bad = {"trust": "suspect", "reasons": ["sudden spike (z = 9.0)"]}
-    tick(conn, snap(ph=bad))
-    tick(conn, snap())                         # one-off spike: no alert
+    bad = {"trust": "suspect", "reasons": ["voltage at ADC limit (3.30 V)"]}
+    for _ in range(CONFIG["alerts"]["fault_confirm_ticks"] + 2):
+        tick(conn, snap(turbidity_ntu=bad))
     assert conn.execute("SELECT COUNT(*) FROM alerts").fetchone()[0] == 0
-    for _ in range(CONFIG["alerts"]["fault_confirm_ticks"]):
-        open_ = tick(conn, snap(ph=bad))
-    assert [(a["type"], a["sensor"]) for a in open_] == [("sensor_fault", "ph")]
 
 
 def test_device_offline_is_one_alert(env):
@@ -98,10 +95,10 @@ def test_device_offline_is_one_alert(env):
 
 def test_fault_closes_only_after_good_ticks_and_not_during_startup(env, monkeypatch):
     conn, _ = env
-    bad = {"trust": "suspect", "reasons": ["voltage at ADC limit (3.30 V)"]}
+    off = {"trust": "offline", "reasons": ["no new data for 40 s"]}
     n = CONFIG["alerts"]["fault_confirm_ticks"]
     for _ in range(n):
-        tick(conn, snap(turbidity_ntu=bad))
+        tick(conn, snap(tds=None, **{s: off for s in SENSORS}))
     assert tick(conn, snap())                  # one good tick: still open
     for _ in range(n):
         open_ = tick(conn, snap())

@@ -68,3 +68,4 @@ voice:                        # NAO conversations (speech-to-text runs on the la
   stt_model: base.en          # faster-whisper model: tiny.en (fastest) | base.en | small.en (most accurate)
   language: en
   history_turns: 6            # how many past question/answer pairs the LLM sees
+  llm_timeout_s: 7            # a robot can't stay silent for long: after this, answer from templates
