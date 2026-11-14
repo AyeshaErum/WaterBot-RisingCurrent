@@ -1,6 +1,7 @@
 """Flask app: routes only. Data collection is ingest.py, analysis is worker.py."""
 import json
 import threading
+from collections import deque
 from datetime import datetime, timedelta, timezone
 
 from flask import Flask, jsonify, render_template, request
@@ -9,6 +10,7 @@ import db
 import ingest
 import llm
 import notify_whatsapp
+import voice
 import worker
 from config import CONFIG
 
@@ -125,6 +127,31 @@ def ask():
     if worker.STATE is None:
         return jsonify({"error": "snapshot not ready yet"}), 503
     return jsonify(llm.ask(q[:500], worker.STATE))
+
+
+CONVERSATION = deque(maxlen=CONFIG["voice"]["history_turns"])  # ponytail: one robot, one conversation
+
+
+@app.route("/api/v1/listen", methods=["POST"])
+def listen():
+    """One NAO conversation turn: WAV body -> text -> command or answer from live data.
+    ?new=1 starts a new conversation (forgets earlier turns)."""
+    if worker.STATE is None:
+        return jsonify({"error": "snapshot not ready yet"}), 503
+    if request.args.get("new") == "1":
+        CONVERSATION.clear()
+    try:
+        heard = voice.transcribe(request.get_data())
+    except Exception as e:
+        return jsonify({"error": f"speech-to-text failed: {e}"[:200]}), 500
+    if not heard:
+        return jsonify({"heard": ""})
+    cmd = voice.command(heard)
+    if cmd:
+        return jsonify({"heard": heard, "command": cmd})
+    out = llm.ask(heard[:500], worker.STATE, history=list(CONVERSATION))
+    CONVERSATION.append({"farmer": heard, "you": out["answer"]})
+    return jsonify({"heard": heard, **out})
 
 
 @app.route("/api/v1/analysis", methods=["GET", "POST"])

@@ -8,3 +8,4 @@ joblib
 python-dotenv
 twilio
 pytest
+faster-whisper

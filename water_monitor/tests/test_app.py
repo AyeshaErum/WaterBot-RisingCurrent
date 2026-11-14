@@ -29,3 +29,18 @@ def test_ask_offline(client):
 
 def test_send_text_requires_text(client):
     assert client.post("/api/v1/actions/send_text", json={}).status_code == 400
+
+
+def test_listen_commands_answers_and_memory(client, monkeypatch):
+    import voice
+    heard = iter(["What should I do today?", "and why?", "follow me", "okay goodbye"])
+    monkeypatch.setattr(voice, "transcribe", lambda wav: next(heard))
+    seen = []
+    real_ask = llm.ask
+    monkeypatch.setattr(llm, "ask", lambda q, s, history=None: seen.append(history) or real_ask(q, s, history))
+    r = client.post("/api/v1/listen?new=1", data=b"wav").get_json()
+    assert r["heard"] == "What should I do today?" and "RO" in r["answer"]
+    client.post("/api/v1/listen", data=b"wav")
+    assert seen[1][0]["farmer"] == "What should I do today?"      # follow-up sees the earlier turn
+    assert client.post("/api/v1/listen", data=b"wav").get_json()["command"] == "follow"
+    assert client.post("/api/v1/listen", data=b"wav").get_json()["command"] == "bye"

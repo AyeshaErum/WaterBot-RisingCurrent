@@ -118,7 +118,9 @@ data in the JSON (sensor readings, trust, verdict, RO blend plan, forecast, ML p
 Rules: at most 3 short plain sentences, no markdown, no symbols except units. Use only numbers from the JSON;
 never calculate new numbers. If a sensor is not trusted, say so. If the data cannot answer the question, say so.
 Talk about the farmer's selected crop; mention other crops only if the farmer asks about them
-(their limits are in "crop_limits_mgL"). Answer in the same language as the question (Arabic or English)."""
+(their limits are in "crop_limits_mgL"). Answer in the same language as the question (Arabic or English).
+If "conversation_so_far" is present, it is your earlier spoken talk with the farmer: use it to understand
+follow-up questions ("why?", "and for how long?"), but take numbers only from live_data."""
 
 
 def _compact(snap):
@@ -326,11 +328,15 @@ def keyword_answer(question, snap):
     return f"{head}. {v['reasons'][0] if v['reasons'] else ''}".strip()
 
 
-def ask(question, snap):
-    """Answer a free question from live data. Returns {answer, status_color, generated_by, error?}."""
+def ask(question, snap, history=None):
+    """Answer a free question from live data. Returns {answer, status_color, generated_by, error?}.
+    history: earlier turns of a NAO conversation [{farmer, you}], so follow-ups like "why?" make sense."""
     out = {"status_color": STATUS_COLOR[snap["verdict"]["status"]]}
     try:
-        payload = json.dumps({"question": question, "live_data": _compact(snap)}, ensure_ascii=False)
+        data = {"question": question, "live_data": _compact(snap)}
+        if history:
+            data["conversation_so_far"] = history
+        payload = json.dumps(data, ensure_ascii=False)
         answer = _llm(ASK_PROMPT, payload, CONFIG["llm"]["ask_timeout_s"]).strip()
         answer = re.sub(r"^```\w*\s*|\s*```$", "", answer).replace("**", "").strip()
         if not answer:

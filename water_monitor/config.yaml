@@ -63,3 +63,8 @@ llm:                          # called ONLY when an alert opens or the farmer as
   timeout_s: 25               # per HTTP read
   analysis_timeout_s: 90      # alert analysis runs in the background; template shown meanwhile
   ask_timeout_s: 30           # chat / NAO question: after this, answer from keyword templates
+
+voice:                        # NAO conversations (speech-to-text runs on the laptop)
+  stt_model: base.en          # faster-whisper model: tiny.en (fastest) | base.en | small.en (most accurate)
+  language: en
+  history_turns: 6            # how many past question/answer pairs the LLM sees

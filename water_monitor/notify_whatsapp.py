@@ -18,11 +18,11 @@ def dry_run():
     return os.getenv("WHATSAPP_DRY_RUN", "1") != "0"
 
 
-def _log(kind, body, status, error=None):
+def _log(kind, body, status, error=None, channel="whatsapp"):
     conn = db.connect()
     try:
         conn.execute("INSERT INTO messages_log (ts, channel, kind, body, status, error) VALUES (?,?,?,?,?,?)",
-                     (db.utc_iso(), "whatsapp", kind, body, status, error))
+                     (db.utc_iso(), channel, kind, body, status, error))
         conn.commit()
     finally:
         conn.close()
@@ -32,7 +32,7 @@ def _log(kind, body, status, error=None):
 NEEDS_TEMPLATE = {21654, 63016}
 HINTS = {
     21654: "This WhatsApp sender only accepts approved templates for messages you start. "
-           "Fix: use the Twilio Sandbox (TWILIO_WHATSAPP_FROM=whatsapp:+14155238886 and send the "
+           "Fix: use the Twilio Sandbox (TWILIO_WHATSAPP_FROM=whatsapp:+17372508034 and send the "
            "'join <code>' message from the phone), or set TWILIO_CONTENT_SID to an approved template with {{1}}.",
     63016: "Outside the 24-hour WhatsApp window: message the sender from the phone first, "
            "or set TWILIO_CONTENT_SID to an approved template with {{1}}.",
@@ -51,10 +51,28 @@ def _post(sid, token, data):
     return r.status_code, body
 
 
+def _send_sms(kind, body):
+    """Optional SMS copy (works with free-text on a Twilio trial). Enabled by TWILIO_SMS_FROM + SMS_TO."""
+    sid, token = os.getenv("TWILIO_ACCOUNT_SID"), os.getenv("TWILIO_AUTH_TOKEN")
+    frm, to = os.getenv("TWILIO_SMS_FROM"), os.getenv("SMS_TO")
+    if not (frm and to):
+        return
+    if not all((sid, token)):
+        return _log(kind, body, "error", "missing Twilio settings in .env", channel="sms")
+    try:
+        code, resp = _post(sid, token, {"From": frm, "To": to, "Body": body[:1500]})
+        if code >= 300:
+            return _log(kind, body, "error", f"Twilio {resp.get('code')}: {resp.get('message')}", channel="sms")
+        _log(kind, body, "sent", f"sid {resp.get('sid')}", channel="sms")
+    except Exception as e:
+        _log(kind, body, "error", str(e), channel="sms")
+
+
 def _send(kind, body):
     if dry_run():
         print(f"[whatsapp dry-run] {kind}:\n{body}\n")
         return _log(kind, body, "dry_run")
+    _send_sms(kind, body)
     sid, token = os.getenv("TWILIO_ACCOUNT_SID"), os.getenv("TWILIO_AUTH_TOKEN")
     frm, to = os.getenv("TWILIO_WHATSAPP_FROM"), os.getenv("WHATSAPP_TO")
     if not all((sid, token, frm, to)):
