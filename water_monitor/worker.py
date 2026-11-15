@@ -8,10 +8,11 @@ import db
 import ingest
 import llm
 import notify_whatsapp
-from analysis import blend, forecast, health, rules
+from analysis import anomaly, blend, forecast, health, predict, rules
 from config import CONFIG
 
 STATE = None  # latest snapshot, read by every consumer (dashboard, NAO, WhatsApp, LLM)
+PREDICTIONS = None  # latest full prediction result (incl. chart series), served by /api/v1/predictions
 SMOOTH_N = 5
 
 
@@ -100,15 +101,41 @@ def stats_24h(conn, now=None):
     return out
 
 
+def apply_anomaly(snap, rows, detector, conn):
+    """Fill health.anomaly* from the Isolation Forest (only while data is fresh) and remember flagged readings."""
+    if detector.due():
+        detector.train(anomaly.training_rows(conn, CONFIG["anomaly"]["train_hours"]))
+    fresh = rows and all(snap["health"][s]["trust"] != "offline" for s in health.SENSORS)
+    res = detector.update(rows[-1]) if fresh else {"score": None, "flagged": False, "drivers": [], "anomaly": False}
+    snap["health"].update(anomaly_score=res["score"], anomaly=res["anomaly"], anomaly_drivers=res["drivers"],
+                          anomaly_flagged=res["flagged"])
+    snap["anomaly_model"] = detector.info()
+    if fresh:
+        anomaly.record(conn, rows[-1]["ts"], res)
+
+
+def apply_predictions(snap, predictor, conn, tick):
+    """Forecast / risk / early warning. Evaluated every `every_n_ticks`; in between the last result is reused.
+    The snapshot gets the compact part; chart series are served by /api/v1/predictions only."""
+    global PREDICTIONS
+    if PREDICTIONS is None or tick % CONFIG["predict"]["every_n_ticks"] == 0:
+        PREDICTIONS = predictor.compute(conn, snap, CONFIG)
+    snap["predictions"] = {k: v for k, v in PREDICTIONS.items() if k != "forecasts"}
+
+
 def loop():
     global STATE
     tick = 0
+    detector = anomaly.Detector(CONFIG["anomaly"])
+    predictor = predict.Predictor(CONFIG["predict"])
     while True:
         conn = db.connect()
         try:
             crop = db.get_setting("selected_crop", CONFIG["default_crop"])
             rows = _recent_rows(conn)
             snap = build_snapshot(rows, ingest.DEVICE, crop, CONFIG, blend_cfg=blend_config())
+            apply_anomaly(snap, rows, detector, conn)
+            apply_predictions(snap, predictor, conn, tick)
             snap["alerts_open"], opened = alerts.process(snap, rows, CONFIG, conn)
             snap["stats_24h"] = stats_24h(conn)
             snap["actions"] = llm.action_lines(snap)

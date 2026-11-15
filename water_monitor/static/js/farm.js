@@ -25,6 +25,16 @@ const AR = {
   "ok": "سليم", "Sending…": "جارٍ الإرسال…", "Sent ✓": "تم الإرسال ✓", "Dry-run: logged, not sent": "تجربة: سُجلت ولم تُرسل",
   "SCENARIO – test data, not live": "سيناريو – بيانات اختبار وليست حية", "REPLAY of recorded session": "إعادة تشغيل جلسة مسجلة",
   "reaches the limit in about": "تصل إلى الحد خلال حوالي", "minutes": "دقيقة",
+  "Salt level history": "سجل مستوى الملوحة", "Today": "اليوم", "Last 7 days": "آخر 7 أيام", "Salt level": "مستوى الملوحة",
+  "readings": "قراءة", "No readings in this range yet.": "لا توجد قراءات في هذه الفترة بعد.",
+  "Unusual readings detected – check the sensors and the water source.": "تم رصد قراءات غير معتادة – افحص الحساسات ومصدر المياه.",
+  "Some readings look unusual:": "بعض القراءات تبدو غير معتادة:",
+  "Outlook": "التوقعات", "pH balance": "توازن الحموضة", "Water clarity": "صفاء المياه",
+  "Already outside the safe range": "خارج النطاق الآمن حالياً",
+  "may go outside the safe range in about": "قد تخرج عن النطاق الآمن خلال حوالي",
+  "Risk is rising": "الخطر في ازدياد", "No problem expected in the next": "لا يُتوقع حدوث مشكلة خلال",
+  "Watch": "راقب", "Soon": "قريباً", "Now": "الآن", "Sensor not trusted": "الحساس غير موثوق",
+  "Based on the recent trend – a forecast, not a guarantee": "بناءً على الاتجاه الأخير – توقع وليس ضماناً",
 };
 let lang = "en";
 try { lang = localStorage.getItem("lang") || "en"; } catch (e) { /* storage blocked: default EN */ }
@@ -179,6 +189,98 @@ function renderConditions(s) {
   }).join("");
 }
 
+// Outlook: one line per thing the farmer cares about, from the forecast (details live in Technical > Predictive).
+const OUTLOOK = [
+  { keys: ["tds_high"], label: "Salt level", ic: "droplet" },
+  { keys: ["ph_low", "ph_high"], label: "pH balance", ic: "flask" },
+  { keys: ["turbidity_high"], label: "Water clarity", ic: "waves" },
+  { keys: ["tank_low"], label: "Water tank", ic: "tank" },
+];
+const RISK_ORDER = ["active", "high", "medium", "low", "unknown"];
+const RISK_PILL = { active: ["Now", "st-critical"], high: ["Soon", "st-critical"], medium: ["Watch", "st-warning"],
+                    low: ["ok", "st-good"], unknown: ["Not enough data yet", "st-unknown"] };
+const spanText = m => (m < 60 ? `${fmt(m)} ${t("minutes")}` : m < 2880 ? `${fmt(m / 60, m % 60 ? 1 : 0)} ${t("h")}` : `${fmt(m / 1440)} ${t("days")}`);
+
+function renderOutlook(s) {
+  const p = s.predictions;
+  $("outlook-card").hidden = !p;
+  if (!p) return;
+  $("outlook").innerHTML = OUTLOOK.map(o => {
+    const hs = p.hazards.filter(h => o.keys.includes(h.key));
+    const worst = hs.reduce((a, b) => (RISK_ORDER.indexOf(b.risk) < RISK_ORDER.indexOf(a.risk) ? b : a));
+    const etas = hs.map(h => h.eta_min).filter(m => m != null);
+    const text = worst.risk === "active" ? t("Already outside the safe range")
+      : worst.risk === "unknown" ? t(hs.some(h => h.reason.startsWith("Sensor")) ? "Sensor not trusted" : "Not enough data yet")
+      : etas.length ? `${t("may go outside the safe range in about")} ${spanText(Math.min(...etas))}`
+      : worst.risk === "low" ? `${t("No problem expected in the next")} ${spanText(p.max_horizon_min)}`
+      : t("Risk is rising");
+    const [label, cls] = RISK_PILL[worst.risk];
+    return `<div class="list-row"><div class="ic-circle">${icon(o.ic)}</div>
+      <div class="label">${esc(t(o.label))}<div class="small muted">${esc(text)}</div></div>
+      <div class="value"><span class="pill ${cls}"><span class="dot"></span>${esc(t(label))}</span></div></div>`;
+  }).join("");
+}
+
+// Plain-language notice when the anomaly detector has confirmed unusual readings (details live in the Technical view).
+function renderAnomaly(s) {
+  const on = !!s.health.anomaly;
+  $("anomaly-note").hidden = !on;
+  if (!on) return;
+  const names = (s.health.anomaly_drivers || []).map(k => sensorName(SENSORS.find(x => x.key === k) || { name: k, ar: k }));
+  $("anomaly-text").textContent = names.length ? `${t("Some readings look unusual:")} ${names.join("، ")}` :
+    t("Unusual readings detected – check the sensors and the water source.");
+}
+
+// Salt history: Today / Last 7 days, with the crop limit as a dashed line.
+let saltHours = 24, saltSeries = null, saltChart = null, saltDrawn = "";
+const saltCss = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+async function loadSalt() {
+  try { saltSeries = await api(`/api/v1/history/series?hours=${saltHours}&points=120`); } catch (e) { return; }
+  saltDrawn = "";
+  if (snap) renderSalt(snap);
+}
+
+function renderSalt(s) {
+  if (!saltSeries || typeof Chart === "undefined") return;
+  const crop = s.crops.find(c => c.crop === s.selected_crop), limit = crop.limit_mgL;
+  const key = `${limit}|${lang}|${saltSeries.points.length}|${saltSeries.points.length ? saltSeries.points[saltSeries.points.length - 1].ts : ""}`;
+  if (key === saltDrawn) return;  // nothing changed since last draw
+  saltDrawn = key;
+  const pts = saltSeries.points, loc = lang === "ar" ? "ar" : "en-GB";
+  $("salt-hist-note").textContent = pts.length ? `${fmt(saltSeries.summary.count)} ${t("readings")}` : t("No readings in this range yet.");
+  const label = ts => new Date(ts).toLocaleString(loc, saltHours > 24 ? { weekday: "short", hour: "2-digit", minute: "2-digit" }
+                                                                   : { hour: "2-digit", minute: "2-digit" });
+  if (!saltChart) {
+    saltChart = new Chart($("salt-history"), {
+      type: "line",
+      data: { labels: [], datasets: [
+        { data: [], borderColor: saltCss("--series"), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, tension: 0.2 },
+        { data: [], borderColor: saltCss("--critical"), borderWidth: 1.5, borderDash: [6, 4], pointRadius: 0 },
+      ] },
+      options: { animation: false, responsive: true, maintainAspectRatio: false,
+        interaction: { mode: "index", intersect: false },
+        plugins: { legend: { display: false } },
+        scales: { x: { ticks: { color: saltCss("--muted"), maxTicksLimit: 6, maxRotation: 0 }, grid: { display: false } },
+                  y: { ticks: { color: saltCss("--muted") }, grid: { color: saltCss("--grid") }, suggestedMin: 0, suggestedMax: limit * 1.1 } } },
+    });
+  }
+  const ds = saltChart.data.datasets;
+  saltChart.data.labels = pts.map(p => label(p.ts));
+  ds[0].data = pts.map(p => p.tds_mgL); ds[0].label = t("Salt level");
+  ds[1].data = pts.map(() => limit); ds[1].label = `${t("limit")} ${fmt(limit)}`;
+  saltChart.options.scales.y.suggestedMax = limit * 1.1;
+  saltChart.update();
+}
+
+$("salt-range").onclick = e => {
+  const b = e.target.closest("[data-hours]");
+  if (!b) return;
+  saltHours = Number(b.dataset.hours);
+  $("salt-range").querySelectorAll(".btn-seg").forEach(x => x.classList.toggle("active", x === b));
+  loadSalt();
+};
+
 $("send-plan").onclick = async () => {
   const b = $("send-plan");
   b.disabled = true;
@@ -196,8 +298,10 @@ function render(s, err) {
   renderChrome(s, err, t);
   if (!s) return;
   renderHead(s); renderVerdict(s); renderPlan(s); renderInsight($("insight"), s); renderKpis(s);
-  renderTodo(s); renderSavings(s); renderTank(s); renderConditions(s);
+  renderTodo(s); renderSavings(s); renderTank(s); renderConditions(s); renderAnomaly(s); renderOutlook(s); renderSalt(s);
 }
 
 applyLang();
+loadSalt();
+setInterval(loadSalt, 60000);
 startPolling((s, err) => { snap = s; lastError = err; render(s, err); }, t);

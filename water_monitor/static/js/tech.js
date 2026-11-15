@@ -7,6 +7,16 @@ const hasChart = typeof Chart !== "undefined";  // CDN may be unreachable offlin
 
 // ---------- header + sensor cards ----------
 
+const sensorLabel = key => (SENSORS.find(x => x.key === key) || { name: key }).name;
+function anomalyText(s) {
+  const h = s.health, m = s.anomaly_model;
+  if (!m || !m.trained) return "learning – needs more data";
+  const names = (h.anomaly_drivers || []).map(sensorLabel).join(", ");
+  if (h.anomaly) return `ANOMALY · ${names}`;
+  if (h.anomaly_flagged) return `unusual reading · ${names}`;
+  return `normal · score ${fmt(h.anomaly_score, 2)}`;
+}
+
 function renderStatus(s) {
   const d = s.device, llm = s.services.llm;
   const llmText = !llm.provider ? "off – templates" : llm.last_error ? `last call failed · ${llm.calls} calls` :
@@ -16,6 +26,7 @@ function renderStatus(s) {
     ["activity", "Source · uptime", `${s.source || "—"} · ${d.uptime_s != null ? fmt(d.uptime_s / 60) + " min" : "—"}`],
     ["sparkles", "LLM", llmText],
     ["send", "WhatsApp", s.services.whatsapp === "live" ? "live (Twilio)" : "dry-run (logged only)"],
+    ["alert", "Anomaly detector", anomalyText(s)],
   ];
   $("status-kpis").innerHTML = cells.map(([ic, label, val]) =>
     `<div class="kpi"><div class="ic-circle">${icon(ic)}</div><div style="min-width:0"><div class="label">${esc(label)}</div>
@@ -107,12 +118,28 @@ function yRange(key, data, s) {
   return { suggestedMin: min, suggestedMax: max };
 }
 
+// Threshold lines / ranges per sensor, shared by the live and historical charts.
+function thresholdOpts(s) {
+  const limit = s.crops.find(c => c.crop === s.selected_crop).limit_mgL, th = s.thresholds;
+  return {
+    tds_mgL: { lines: [{ y: limit, color: css("--critical"), label: `${s.selected_crop} limit ${fmt(limit)}` }] },
+    ph: { ranges: [{ from: th.ph.ok_min, to: th.ph.ok_max, color: css("--band") }],
+          lines: [{ y: th.ph.unsafe_min, color: css("--critical"), label: `unsafe < ${th.ph.unsafe_min}` },
+                  { y: th.ph.unsafe_max, color: css("--critical"), label: `unsafe > ${th.ph.unsafe_max}` }] },
+    turbidity_ntu: { lines: [{ y: th.turbidity_ntu.prefilter_above, color: css("--warning"), label: `pre-filter > ${th.turbidity_ntu.prefilter_above}` }] },
+  };
+}
+
+const anomalyDataset = () => ({ label: "Anomaly", data: [], showLine: false, borderWidth: 0, pointRadius: 5, pointHoverRadius: 7,
+  pointBackgroundColor: css("--critical"), pointBorderColor: "#fff", pointBorderWidth: 1.5 });
+
 const charts = {}, sparks = {};
 function lineChart(canvas, spark = false) {
+  const series = { data: [], borderColor: css("--series"), borderWidth: 2, pointRadius: 0,
+    pointHoverRadius: 4, tension: 0.2, spanGaps: false };
   return new Chart(canvas, {
     type: "line",
-    data: { labels: [], datasets: [{ data: [], borderColor: css("--series"), borderWidth: 2, pointRadius: 0,
-      pointHoverRadius: 4, tension: 0.2, spanGaps: false }] },
+    data: { labels: [], datasets: spark ? [series] : [series, anomalyDataset()] },
     options: {
       animation: false, responsive: true, maintainAspectRatio: false,
       interaction: { mode: "index", intersect: false },
@@ -128,26 +155,21 @@ function lineChart(canvas, spark = false) {
 
 async function refreshHistory() {
   if (!hasChart || !snap) return;
-  let rows;
+  let rows, anomalies = [];
   try {
     rows = await api(`/api/v1/history?hours=1&fields=${SENSORS.map(x => x.key).join(",")}`);
   } catch (e) { return; }
+  try { anomalies = await api("/api/v1/anomalies?hours=1"); } catch (e) { /* markers are optional */ }
   const labels = rows.map(r => localTime(r.ts));
-  const limit = snap.crops.find(c => c.crop === snap.selected_crop).limit_mgL;
-  const th = snap.thresholds;
-  const opts = {
-    tds_mgL: { lines: [{ y: limit, color: css("--critical"), label: `${snap.selected_crop} limit ${fmt(limit)}` }] },
-    ph: { ranges: [{ from: th.ph.ok_min, to: th.ph.ok_max, color: css("--band") }],
-          lines: [{ y: th.ph.unsafe_min, color: css("--critical"), label: `unsafe < ${th.ph.unsafe_min}` },
-                  { y: th.ph.unsafe_max, color: css("--critical"), label: `unsafe > ${th.ph.unsafe_max}` }] },
-    turbidity_ntu: { lines: [{ y: th.turbidity_ntu.prefilter_above, color: css("--warning"), label: `pre-filter > ${th.turbidity_ntu.prefilter_above}` }] },
-  };
+  const opts = thresholdOpts(snap);
   lastRows = rows;
   for (const x of SENSORS) {
     const data = rows.map(r => r[x.key]);
+    const flagged = new Set(anomalies.filter(a => a.drivers.includes(x.key)).map(a => a.ts));
     if (!charts[x.key]) charts[x.key] = lineChart($(`c-${x.key}`));
     const c = charts[x.key];
     c.data.labels = labels; c.data.datasets[0].data = data; c.data.datasets[0].label = x.name;
+    c.data.datasets[1].data = rows.map(r => (flagged.has(r.ts) ? r[x.key] : null));
     c.options.plugins.bands = opts[x.key] || {};
     Object.assign(c.options.scales.y, yRange(x.key, data, snap));
     c.update();
@@ -292,9 +314,11 @@ function renderHealth(s) {
     return `<tr><td>${esc(x.name)}</td><td><span class="pill ${TRUST_CLASS[h.trust]}"><span class="dot"></span>${esc(h.trust)}</span></td>
       <td>${esc(h.reasons.join("; ") || "–")}</td></tr>`;
   }).join("");
-  $("anomaly").textContent = s.health.anomaly_score == null
-    ? "Anomaly detection: model not trained yet."
-    : `Anomaly score ${fmt(s.health.anomaly_score, 2)} – ${s.health.anomaly ? "ANOMALY" : "normal"}`;
+  const m = s.anomaly_model;
+  $("anomaly").textContent = !m || !m.trained
+    ? "Anomaly detection: learning – the Isolation Forest trains once enough recent readings exist."
+    : `Anomaly detection (Isolation Forest, trained on ${fmt(m.n_train)} readings from the last 24 h, ` +
+      `retrained every 10 min): ${anomalyText(s)}.`;
 }
 
 function renderML(s) {
@@ -325,6 +349,211 @@ async function refreshTables() {
   } catch (e) { /* backend down: banner already shows it */ }
 }
 
+// ---------- historical tab ----------
+
+let histHours = 24, histBusy = false;
+const histCharts = {};
+
+function histChart(canvas) {
+  return new Chart(canvas, {
+    type: "line",
+    data: { datasets: [
+      { label: "Lowest", data: [], borderWidth: 0, pointRadius: 0, fill: false },
+      { label: "Highest", data: [], borderWidth: 0, pointRadius: 0, fill: "-1", backgroundColor: css("--band") },
+      { label: "Average", data: [], borderColor: css("--series"), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, tension: 0.2 },
+      anomalyDataset(),
+    ] },
+    options: {
+      animation: false, responsive: true, maintainAspectRatio: false,
+      interaction: { mode: "nearest", axis: "x", intersect: false },
+      plugins: { legend: { display: false }, bands: {},
+        tooltip: { filter: i => i.dataset.label !== "Lowest" && i.dataset.label !== "Highest",
+          callbacks: { title: i => new Date(i[0].parsed.x).toLocaleString([], { dateStyle: "medium", timeStyle: "medium" }) } } },
+      scales: {
+        x: { type: "linear", ticks: { color: css("--muted"), maxTicksLimit: 7, maxRotation: 0, callback: v => histTick(v) }, grid: { display: false } },
+        y: { ticks: { color: css("--muted") }, grid: { color: css("--grid") } },
+      },
+    },
+    plugins: [bandsPlugin],
+  });
+}
+
+function histTick(ms) {
+  const d = new Date(ms);
+  return histHours > 24 ? d.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })
+                        : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+async function refreshHistorical() {
+  if (histBusy || !snap) return;
+  histBusy = true;
+  try {
+    const [series, anomalies] = await Promise.all([
+      api(`/api/v1/history/series?hours=${histHours}&points=300`),
+      api(`/api/v1/anomalies?hours=${histHours}`),
+    ]);
+    renderHistorical(series, anomalies);
+  } catch (e) {
+    $("hist-note").textContent = `Could not load history: ${e.message}`;
+  } finally { histBusy = false; }
+}
+
+function renderHistorical(series, anomalies) {
+  const pts = series.points, sum = series.summary, opts = thresholdOpts(snap);
+  const slot = series.bucket_s >= 60 ? `${fmt(series.bucket_s / 60, series.bucket_s % 60 ? 1 : 0)} min` : `${series.bucket_s} s`;
+  $("hist-note").textContent = pts.length ? `${fmt(sum.count)} readings · each chart point = average of ${slot}` : "No readings in this range yet.";
+  $("hist-summary-hint").textContent = `last ${histHours >= 168 ? "7 days" : histHours + " h"}`;
+  $("h-tds-note").textContent = `· dashed = ${snap.selected_crop} limit`;
+
+  const count = key => anomalies.filter(a => a.drivers.includes(key)).length;
+  $("hist-summary").innerHTML = `<tr><th>Sensor</th><th class="num">Min</th><th class="num">Average</th><th class="num">Max</th><th class="num">Anomalies</th></tr>` +
+    SENSORS.map(x => { const m = sum[x.key];
+      return `<tr><td>${esc(x.name)} <span class="muted">${esc(x.unit)}</span></td><td class="num">${fmt(m.min, x.dec)}</td>
+        <td class="num">${fmt(m.avg, x.dec)}</td><td class="num">${fmt(m.max, x.dec)}</td>
+        <td class="num">${count(x.key) ? `<b>${count(x.key)}</b>` : "–"}</td></tr>`; }).join("");
+
+  $("hist-anomalies").innerHTML = `<tr><th>Time</th><th>Sensors</th><th class="num">Score</th></tr>` +
+    (anomalies.length ? anomalies.map(a => `<tr><td>${esc(new Date(a.ts).toLocaleString([], { dateStyle: "short", timeStyle: "medium" }))}</td>
+      <td>${esc(a.drivers.map(sensorLabel).join(", ") || "–")}</td><td class="num">${fmt(a.score, 2)}</td></tr>`).join("")
+      : `<tr><td colspan="3" class="muted">No anomalies flagged in this range.</td></tr>`);
+
+  if (!hasChart) return;
+  for (const x of SENSORS) {
+    if (!histCharts[x.key]) histCharts[x.key] = histChart($(`h-${x.key}`));
+    const c = histCharts[x.key], xy = f => pts.map(p => ({ x: Date.parse(p.ts), y: p[f] }));
+    const [lo, hi, avg, mark] = c.data.datasets;
+    lo.data = xy(`${x.key}_min`); hi.data = xy(`${x.key}_max`); avg.data = xy(x.key);
+    // red dot on the average line at the slot nearest each flagged reading
+    mark.data = anomalies.filter(a => a.drivers.includes(x.key)).map(a => {
+      const t = Date.parse(a.ts);
+      const p = avg.data.reduce((b, q) => (q.y != null && (!b || Math.abs(q.x - t) < Math.abs(b.x - t)) ? q : b), null);
+      return p && { x: t, y: p.y };
+    }).filter(Boolean);
+    c.options.plugins.bands = opts[x.key] || {};
+    const all = lo.data.concat(hi.data).map(q => q.y);
+    Object.assign(c.options.scales.y, yRange(x.key, all, snap));
+    c.update();
+  }
+}
+
+$("range").onclick = e => {
+  const b = e.target.closest("[data-hours]");
+  if (!b) return;
+  histHours = Number(b.dataset.hours);
+  $("range").querySelectorAll(".btn-seg").forEach(x => x.classList.toggle("active", x === b));
+  refreshHistorical();
+};
+
+// ---------- predictive tab ----------
+
+const RISK_CLASS = { active: "st-critical", high: "st-critical", medium: "st-warning", low: "st-good", unknown: "st-unknown" };
+const RISK_TEXT = { active: "active now", high: "high", medium: "medium", low: "low", unknown: "unknown" };
+const horizonText = m => (m < 60 ? `${m} min` : m < 1440 ? `${m / 60} h` : `${m / 1440} day`);
+const predCharts = {};
+let predBusy = false, lastPred = null;
+
+function predChart(canvas) {
+  return new Chart(canvas, {
+    type: "line",
+    data: { datasets: [
+      { label: "Recent average", data: [], borderColor: css("--series"), borderWidth: 2, pointRadius: 0, tension: 0.2 },
+      { label: "Low", data: [], borderWidth: 0, pointRadius: 0, fill: false },
+      { label: "95 % band", data: [], borderWidth: 0, pointRadius: 0, fill: "-1", backgroundColor: css("--band") },
+      { label: "Forecast", data: [], borderColor: css("--series"), borderWidth: 2, borderDash: [6, 4], pointRadius: 0 },
+    ] },
+    options: {
+      animation: false, responsive: true, maintainAspectRatio: false,
+      interaction: { mode: "nearest", axis: "x", intersect: false },
+      plugins: { legend: { display: false }, bands: {},
+        tooltip: { filter: i => i.dataset.label !== "Low",
+          callbacks: { title: i => `${i[0].parsed.x > 0 ? "+" : ""}${fmt(i[0].parsed.x, 0)} min` } } },
+      scales: {
+        x: { type: "linear", ticks: { color: css("--muted"), maxTicksLimit: 7, callback: v => `${v > 0 ? "+" : ""}${fmt(v, 0)} min` }, grid: { display: false } },
+        y: { ticks: { color: css("--muted") }, grid: { color: css("--grid") } },
+      },
+    },
+    plugins: [bandsPlugin],
+  });
+}
+
+async function refreshPredictions() {
+  if (predBusy || !snap) return;
+  predBusy = true;
+  try {
+    lastPred = await api("/api/v1/predictions");
+    renderPredictions(lastPred);
+  } catch (e) {
+    $("pred-kpis").innerHTML = `<div class="kpi"><div style="min-width:0"><div class="label">Predictions</div><div class="value">not ready: ${esc(e.message)}</div></div></div>`;
+  } finally { predBusy = false; }
+}
+
+function renderPredictions(p) {
+  const open = (snap.alerts_open || []).filter(a => a.type === "predicted_breach");
+  const worst = ["active", "high", "medium", "low", "unknown"].find(r => p.hazards.some(h => h.risk === r));
+  const cells = [
+    ["trend", "Forecast range", p.max_horizon_min ? `up to ${horizonText(p.max_horizon_min)} ahead` : "not enough history yet"],
+    ["alert", "Early warnings open", open.length ? String(open.length) : "none"],
+    ["target", "Highest risk", worst ? RISK_TEXT[worst] : "—"],
+    ["clock", "Warning lead time", `${horizonText(p.lead_min)} · opens at ≥ ${fmt(p.warn_probability * 100)} %`],
+  ];
+  $("pred-kpis").innerHTML = cells.map(([ic, label, val]) =>
+    `<div class="kpi"><div class="ic-circle">${icon(ic)}</div><div style="min-width:0"><div class="label">${esc(label)}</div>
+      <div class="value" title="${esc(val)}">${esc(val)}</div></div></div>`).join("");
+
+  $("pred-warn-hint").textContent = `· looks ${horizonText(p.lead_min)} ahead`;
+  $("pred-warnings").innerHTML = open.length
+    ? open.map(a => `<div class="list-row"><div class="ic-circle">${icon("alert")}</div>
+        <div class="label">${esc(a.message)}<div class="small muted">since ${esc(localTime(a.opened_at))}</div></div></div>`).join("")
+    : `<div class="list-row"><div class="ic-circle">${icon("check")}</div>
+        <div class="label">No early warnings – nothing is expected to cross a limit within ${esc(horizonText(p.lead_min))}.</div></div>`;
+
+  const pc = v => (v == null ? `<td class="num muted" title="not enough history for this horizon">–</td>`
+    : `<td class="num" style="${v >= 0.5 ? "font-weight:700;color:var(--critical)" : v >= 0.2 ? "font-weight:600;color:#a06b00" : ""}">${fmt(v * 100)} %</td>`);
+  $("pred-risk").innerHTML = `<tr><th>Hazard</th><th>Risk</th>${p.horizons_min.map(h => `<th class="num">in ${esc(horizonText(h))}</th>`).join("")}<th>Why</th></tr>` +
+    p.hazards.map(h => `<tr><td>${esc(h.label)}${h.limit != null ? `<div class="small muted">limit ${fmt(h.limit, h.sensor === "ph" ? 1 : 0)} ${esc(h.unit)}</div>` : ""}</td>
+      <td><span class="pill ${RISK_CLASS[h.risk]}"><span class="dot"></span>${esc(RISK_TEXT[h.risk])}</span></td>
+      ${p.horizons_min.map(m => (h.sensor ? pc(h.probs[String(m)]) : `<td class="num muted">–</td>`)).join("")}
+      <td class="small">${esc(h.reason)}</td></tr>`).join("");
+
+  if (!hasChart) return;
+  const th = thresholdOpts(snap);
+  const lines = key => (th[key] || {});
+  for (const x of SENSORS) {
+    if (!predCharts[x.key]) predCharts[x.key] = predChart($(`p-${x.key}`));
+    const c = predCharts[x.key], f = p.forecasts[x.key];
+    const [obs, lo, hi, proj] = c.data.datasets;
+    if (!f) { for (const d of c.data.datasets) d.data = []; c.options.plugins.bands = lines(x.key); c.update(); continue; }
+    obs.data = f.observed;
+    proj.data = f.projection.map(q => ({ x: q.x, y: q.y }));
+    lo.data = f.projection.map(q => ({ x: q.x, y: q.low }));
+    hi.data = f.projection.map(q => ({ x: q.x, y: q.high }));
+    c.options.plugins.bands = lines(x.key);
+    Object.assign(c.options.scales.y, yRange(x.key, f.observed.map(q => q.y).concat(f.projection.map(q => q.y)), snap));
+    c.update();
+  }
+  $("p-tds-note").textContent = `· dashed = ${snap.selected_crop} limit`;
+}
+
+// ---------- tabs ----------
+
+const TABS = { live: "", history: "#historical", predictive: "#predictive" };
+function showTab(name) {
+  if (!(name in TABS)) name = "live";
+  document.querySelectorAll(".tab").forEach(b => {
+    const on = b.dataset.tab === name;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-selected", on);
+  });
+  $("tab-live").hidden = name !== "live";
+  $("tab-history").hidden = name !== "history";
+  $("tab-predictive").hidden = name !== "predictive";
+  history.replaceState(null, "", TABS[name] || location.pathname);
+  if (name === "history") refreshHistorical();
+  else if (name === "predictive") refreshPredictions();
+  else Object.values(charts).forEach(c => c.resize());
+}
+document.querySelectorAll(".tab").forEach(b => { b.onclick = () => showTab(b.dataset.tab); });
+
 // ---------- main ----------
 
 startPolling((s, err) => {
@@ -334,8 +563,14 @@ startPolling((s, err) => {
   if (!s) return;
   $("wa-mode").textContent = s.services.whatsapp === "live" ? "· live" : "· dry-run";
   renderStatus(s); renderSensors(s); renderVerdict(s); renderBlend(s); renderForecast(s); renderHealth(s); renderML(s);
-  if (first) { refreshHistory(); refreshTables(); }
+  if (first) {
+    refreshHistory(); refreshTables();
+    const fromHash = Object.keys(TABS).find(k => TABS[k] && TABS[k] === location.hash);
+    if (fromHash) showTab(fromHash);
+  }
 });
 setInterval(refreshHistory, 10000);
 setInterval(refreshTables, 10000);
+setInterval(() => { if (!$("tab-history").hidden) refreshHistorical(); }, 30000);
+setInterval(() => { if (!$("tab-predictive").hidden) refreshPredictions(); }, 10000);
 if (!hasChart) console.warn("Chart.js not loaded (offline?) – charts hidden");
