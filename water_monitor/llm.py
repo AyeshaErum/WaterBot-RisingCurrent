@@ -315,7 +315,9 @@ def keyword_answer(question, snap):
         return msg
     if any(w in q for w in ("alert", "wrong", "problem", "warning")):
         al = snap.get("alerts_open") or []
-        return ("Open alerts: " + "; ".join(a["message"] for a in al) + ".") if al else "There are no open alerts."
+        if not al:
+            return "There are no open alerts. The water is fine right now."
+        return " ".join(a.get("speech") or a["message"] for a in al) + " Ask me how to fix it."
     for key, words, unit, dec in (("ph", ("ph", "acid"), "", 2), ("temp_c", ("temp",), " °C", 1),
                                   ("turbidity_ntu", ("turbid", "cloud", "dirty"), " NTU", 2),
                                   ("water_level_cm", ("level", "tank"), " cm", 1),

@@ -9,3 +9,5 @@ venv/
 ml/models/
 CLAUDE.md 
 water_monitor/water_data.db
+*.db-wal
+*.db-shm

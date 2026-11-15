@@ -124,7 +124,7 @@ def conditions(snap, rows, cfg):
 
 def _speech(cond, crop):
     d = cond["details"]
-    return SPEECH[cond["type"]].format(crop=crop.replace("_", " "), value=d["value"] or 0, limit=d["limit"])
+    return SPEECH[cond["type"]].format(crop=crop.replace("_", " "), value=d.get("value") or 0, limit=d.get("limit"))
 
 
 def _robot_event(conn, kind, alert_id, type_, severity, speech):
@@ -187,6 +187,10 @@ def process(snap, rows, cfg, conn):
             _robot_event(conn, "alert_resolved", existing["id"], cond["type"], existing["severity"],
                          "Good news. The problem is resolved.")
     conn.commit()
-    return [dict(r) for r in conn.execute(
+    out = [dict(r) for r in conn.execute(
         "SELECT id, type, sensor, severity, message, details_json, opened_at, acknowledged_at "
-        "FROM alerts WHERE closed_at IS NULL ORDER BY severity='critical' DESC, id DESC")], opened
+        "FROM alerts WHERE closed_at IS NULL ORDER BY severity='critical' DESC, id DESC")]
+    for a in out:  # live spoken sentence (current value + crop) for NAO
+        a["speech"] = _speech({"type": a["type"], "details": json.loads(a["details_json"] or "{}")},
+                              snap["selected_crop"]) if a["type"] in SPEECH else a["message"]
+    return out, opened

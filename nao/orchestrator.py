@@ -45,6 +45,9 @@ INTRO = ("Hello everyone," " welcome to the Smart WaterBot Challenge. "
          "round of applause for Team Rising Currents!")
 FIX_QUESTION = ("An alert just opened. In at most two short spoken sentences, tell the farmer exactly "
                 "how to fix it, with the numbers from the data.")
+SETTLE_MIN_S = 1        # after an alert opens, wait at least this long ...
+SETTLE_MAX_S = 12       # ... until the reading is steady, but never longer than this
+SETTLE_PCT = 0.03       # "steady" = average within 3% of the live reading and of the last check
 THRESHOLD_ALERTS = ("tds_high", "ph_low", "ph_high", "turbidity_high", "level_drop")  # get an LLM fix
 IDLE_FUN_S = 240        # fun animation after this long with nothing happening (0 = off)
 GESTURES = {  # all from this robot's installed animations (test_nao.py lists them); one is picked at random
@@ -274,10 +277,14 @@ def handle_events():
     for ev in http("/api/v1/robot/events?after=%d" % st["last_id"]):
         st["last_id"] = ev["id"]
         if ev["kind"] == "alert_open":
+            alert = settled_alert(ev["alert_id"], ev.get("type"))
+            if alert is None:
+                print("[alert] closed again before it settled - not announced")
+                continue
             real = ev.get("type") in THRESHOLD_ALERTS  # sensor faults: say the issue, no LLM call
-            if real:
+            if real:  # ask for the fix now (from settled numbers); ready by the time "Alert!" is said
                 fix = background(lambda: http("/api/v1/ask", {"question": FIX_QUESTION, "voice": True}, timeout=20))
-            say("Alert! " + ev["speech"], "alert", "red")  # one sentence: "Alert!" + what it is about
+            say("Alert! " + (alert.get("speech") or ev["speech"]), "alert", "red")
             if real:
                 time.sleep(2)
                 try:
@@ -290,6 +297,25 @@ def handle_events():
             st["eyes"] = None
         elif ev["kind"] == "alert_resolved":
             say(ev["speech"], "happy")
+
+
+def settled_alert(alert_id, type_):
+    """Wait until the salt reading stops moving (the probe was just dipped, the average is still
+    catching up), then return the alert with its live sentence. None if it closed meanwhile."""
+    t0, last = time.time(), None
+    while True:
+        s = http("/api/v1/state")
+        alert = next((a for a in s.get("alerts_open", []) if a["id"] == alert_id), None)
+        raw, avg = s["readings"].get("tds_mgL"), s["smoothed"].get("tds_mgL")
+        waited = time.time() - t0
+        steady = raw and avg and abs(avg - raw) <= SETTLE_PCT * raw and last and abs(avg - last) <= SETTLE_PCT * avg
+        if type_ != "tds_high":
+            steady = True  # only the salt reading needs to settle
+        if alert is None or (waited >= SETTLE_MIN_S and steady) or waited >= SETTLE_MAX_S:
+            print("[alert] settled after %.1f s at %s mg/L" % (waited, avg))
+            return alert
+        last = avg
+        time.sleep(1)
 
 
 def skip_old_events():

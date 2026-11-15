@@ -119,3 +119,10 @@ def test_open_alert_text_follows_live_value_and_crop(env):
     s["selected_crop"] = "lettuce"
     msg = tick(conn, s)[0]["message"]
     assert "1,300" in msg and "lettuce" in msg and sent.count("alert_open") == 1
+
+
+def test_open_alert_speech_uses_live_value(env):
+    conn, _ = env
+    tick(conn, snap(tds=1150))                 # threshold just crossed
+    a = tick(conn, snap(tds=1300))[0]          # reading settled higher
+    assert "1,300 milligrams per litre" in a["speech"]
